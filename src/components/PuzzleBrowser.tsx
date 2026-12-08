@@ -79,9 +79,12 @@ const DEFAULT_ROWS = 3;
 const rawPuzzleMemCache = new Map<string, PCubesRawPuzzle>();
 let catalogMemCache: PCubesCatalogData | null = null;
 
+const pcubesDataUrl = (file: string): string =>
+  `${import.meta.env.BASE_URL}pcubes/data/${file.split('/').map(encodeURIComponent).join('/')}.json`;
+
 export async function fetchPCubesCatalog(): Promise<PCubesCatalogData> {
   if (catalogMemCache) return catalogMemCache;
-  const res = await fetch('/api/pcubes/catalog');
+  const res = await fetch(`${import.meta.env.BASE_URL}pcubes/catalog.json`);
   if (!res.ok) throw new Error(`Failed to load catalog (${res.status})`);
   const data = (await res.json()) as PCubesCatalogData;
   catalogMemCache = data;
@@ -91,7 +94,7 @@ export async function fetchPCubesCatalog(): Promise<PCubesCatalogData> {
 export async function fetchPCubesPuzzle(file: string): Promise<PCubesRawPuzzle> {
   const cached = rawPuzzleMemCache.get(file);
   if (cached) return cached;
-  const res = await fetch(`/api/pcubes/puzzle?file=${encodeURIComponent(file)}`);
+  const res = await fetch(pcubesDataUrl(file));
   if (!res.ok) throw new Error(`Failed to load puzzle (${res.status})`);
   const data = (await res.json()) as PCubesRawPuzzle;
   if (data.ok) {

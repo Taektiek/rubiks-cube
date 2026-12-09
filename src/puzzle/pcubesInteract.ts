@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { PCubesEngine, PCubesTurnCheck } from './pcubesEngine';
+import { getInstancedPCubesController } from './pcubesGeometry';
 
 export interface ResolvedPCubesDrag {
   check: PCubesTurnCheck;
@@ -104,6 +105,12 @@ export function applyLivePCubesRotation(
     .multiply(new THREE.Matrix4().makeRotationAxis(axis.norm, angle))
     .multiply(new THREE.Matrix4().makeTranslation(-b.x, -b.y, -b.z));
 
+  const instCtrl = getInstancedPCubesController(partGroups);
+  if (instCtrl) {
+    instCtrl.applyLiveRotation(engine, partIndices, rotMat);
+    return;
+  }
+
   for (const idx of partIndices) {
     const grp = partGroups.get(idx);
     const part = engine.parts[idx];
@@ -117,6 +124,12 @@ export function syncPCubesMatrices(
   engine: PCubesEngine,
   partGroups: Map<number, THREE.Group>,
 ): void {
+  const instCtrl = getInstancedPCubesController(partGroups);
+  if (instCtrl) {
+    instCtrl.syncAll(engine);
+    return;
+  }
+
   for (const part of engine.parts) {
     const grp = partGroups.get(part.index);
     if (!grp) continue;

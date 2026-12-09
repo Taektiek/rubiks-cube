@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { Axis, HandsStyle, PuzzleMode } from '../puzzle/types';
 
 export type ArmSide = 'left' | 'right';
@@ -616,12 +617,18 @@ interface SharedArmMaterials {
   nail: THREE.MeshPhysicalMaterial;
   sleeve: THREE.MeshStandardMaterial;
   cuffAccent: THREE.MeshStandardMaterial;
+  cyborgArmor: THREE.MeshPhysicalMaterial;
+  cyborgChrome: THREE.MeshPhysicalMaterial;
+  bone: THREE.MeshPhysicalMaterial;
+  boneDark: THREE.MeshStandardMaterial;
 }
 
 /**
- * Single articulated 2-bone arm with a 3-DOF wrist supporting BOTH:
+ * Single articulated 2-bone arm with a 3-DOF wrist supporting FOUR hand styles:
  *   - 'robot': industrial titanium/carbon mechanical arm + parallel 2-jaw gripper
  *   - 'human': sculpted anatomical arm + 5-finger articulated human hand (thumb + 4 fingers)
+ *   - 'cyborg': sleek humanoid android arm + armored 5-finger robotic hand with LEDs & servo pins
+ *   - 'skeleton': anatomical skeletal humerus, dual radius/ulna forearm, carpals, 5 metacarpals & bone phalanges
  */
 class ArticulatedRobotArm {
   readonly root = new THREE.Group();
@@ -652,9 +659,29 @@ class ArticulatedRobotArm {
   private readonly humanElbowGroup = new THREE.Group();
   private readonly humanForearmGroup = new THREE.Group();
   private readonly humanHandRoot = new THREE.Group();
+  private readonly humanWristBridge: THREE.Mesh;
   private readonly humanPalmGroup = new THREE.Group();
   private readonly humanFingers: FingerJointChain[] = [];
   private readonly humanThumb: ThumbJointChain;
+
+  // Android / Humanoid Robot ('cyborg') 5-finger sub-groups
+  private readonly cyborgUpperGroup = new THREE.Group();
+  private readonly cyborgElbowGroup = new THREE.Group();
+  private readonly cyborgForearmGroup = new THREE.Group();
+  private readonly cyborgHandRoot = new THREE.Group();
+  private readonly cyborgPalmGroup = new THREE.Group();
+  private readonly cyborgFingers: FingerJointChain[] = [];
+  private readonly cyborgThumb: ThumbJointChain;
+
+  // Skeleton ('skeleton') 5-finger sub-groups
+  private readonly skelUpperGroup = new THREE.Group();
+  private readonly skelElbowGroup = new THREE.Group();
+  private readonly skelForearmGroup = new THREE.Group();
+  private readonly skelHandRoot = new THREE.Group();
+  private readonly skelPalmGroup = new THREE.Group();
+  private readonly skelFingers: FingerJointChain[] = [];
+  private readonly skelThumb: ThumbJointChain;
+
   private readonly thumbSign: 1 | -1;
 
   private handsStyle: HandsStyle = 'robot';
@@ -799,143 +826,225 @@ class ArticulatedRobotArm {
     this.wristGroup.add(this.robotWristGroup);
 
     // ========================================================================
-    // B. SCULPTED 5-FINGER HUMAN HAND & ARM GEOMETRY
+    // B. CARTOON-ISH SCULPTED 5-FINGER HUMAN HAND & ARM GEOMETRY
     // ========================================================================
 
-    // 1. Human Upper Arm (sleek dark athletic sleeve)
-    const hUpperGeo = new THREE.CylinderGeometry(0.165, 0.205, this.L1 - 0.12, 22);
-    this.geometries.push(hUpperGeo);
+    // 1. Human Upper Arm (playful rounded jacket/sweater sleeve with rounded shoulder cap)
+    const hUpperGeo = new THREE.CylinderGeometry(0.168, 0.215, this.L1 - 0.12, 22);
+    const hShoulderCapGeo = new THREE.SphereGeometry(0.215, 20, 16);
+    this.geometries.push(hUpperGeo, hShoulderCapGeo);
     const hUpper = new THREE.Mesh(hUpperGeo, sharedMats.sleeve);
     hUpper.position.y = this.L1 * 0.5;
-    this.humanUpperGroup.add(hUpper);
+    const hShoulderCap = new THREE.Mesh(hShoulderCapGeo, sharedMats.sleeve);
+    hShoulderCap.position.y = 0.06;
+    this.humanUpperGroup.add(hUpper, hShoulderCap);
     this.upperArmGroup.add(this.humanUpperGroup);
 
-    // 2. Human Elbow (soft sleeve joint)
-    const hElbowGeo = new THREE.SphereGeometry(0.172, 20, 16);
+    // 2. Human Elbow (soft rounded cartoon sleeve bend)
+    const hElbowGeo = new THREE.SphereGeometry(0.175, 20, 16);
     this.geometries.push(hElbowGeo);
     this.humanElbowGroup.add(new THREE.Mesh(hElbowGeo, sharedMats.sleeve));
     this.elbowJointMesh.add(this.humanElbowGroup);
 
-    // 3. Human Forearm (upper athletic sleeve -> cuff band -> warm bare skin wrist)
+    // 3. Human Forearm (cartoon sleeve -> chunky rolled knit cuff -> bare tapered forearm)
     const sleeveLen = this.L2 * 0.44;
     const skinForeLen = this.L2 - sleeveLen;
-    const hForeSleeveGeo = new THREE.CylinderGeometry(0.145, 0.168, sleeveLen, 22);
-    const hCuffBandGeo = new THREE.CylinderGeometry(0.149, 0.151, 0.075, 22);
-    const hForeSkinGeo = new THREE.CylinderGeometry(0.112, 0.142, skinForeLen + 0.06, 22);
-    this.geometries.push(hForeSleeveGeo, hCuffBandGeo, hForeSkinGeo);
+    const hForeSleeveGeo = new THREE.CylinderGeometry(0.148, 0.172, sleeveLen, 22);
+    const hCuffRollGeo = new THREE.TorusGeometry(0.146, 0.036, 14, 26);
+    const hCuffInnerGeo = new THREE.CylinderGeometry(0.144, 0.15, 0.09, 22);
+    const hForeSkinGeo = new THREE.CylinderGeometry(0.108, 0.142, skinForeLen + 0.05, 22);
+    this.geometries.push(hForeSleeveGeo, hCuffRollGeo, hCuffInnerGeo, hForeSkinGeo);
 
     const hForeSleeve = new THREE.Mesh(hForeSleeveGeo, sharedMats.sleeve);
     hForeSleeve.position.y = sleeveLen * 0.5;
     this.humanForearmGroup.add(hForeSleeve);
 
-    const hCuff = new THREE.Mesh(hCuffBandGeo, sharedMats.cuffAccent);
-    hCuff.position.y = sleeveLen;
-    this.humanForearmGroup.add(hCuff);
+    const hCuffInner = new THREE.Mesh(hCuffInnerGeo, sharedMats.cuffAccent);
+    hCuffInner.position.y = sleeveLen;
+    this.humanForearmGroup.add(hCuffInner);
+
+    // Chunky rolled cartoon sweater cuff ring
+    const hCuffRoll = new THREE.Mesh(hCuffRollGeo, sharedMats.cuffAccent);
+    hCuffRoll.rotation.x = Math.PI / 2;
+    hCuffRoll.position.y = sleeveLen + 0.025;
+    this.humanForearmGroup.add(hCuffRoll);
 
     const hForeSkin = new THREE.Mesh(hForeSkinGeo, sharedMats.skin);
     hForeSkin.position.y = sleeveLen + skinForeLen * 0.5;
     this.humanForearmGroup.add(hForeSkin);
     this.forearmGroup.add(this.humanForearmGroup);
 
-    // 4. Human Wrist & Sculpted 5-Finger Hand (local +Z toward puzzle, ±X grip axis)
-    const hWristGeo = new THREE.SphereGeometry(0.116, 20, 16);
-    this.geometries.push(hWristGeo);
+    // 4. Human Wrist & Flexing Wrist-to-Palm Bridge (never dislocates laterally!)
+    const hWristGeo = new THREE.SphereGeometry(0.114, 20, 16);
+    const hWristBridgeGeo = new THREE.CylinderGeometry(0.118, 0.106, 1.0, 18);
+    this.geometries.push(hWristGeo, hWristBridgeGeo);
+
     const hWrist = new THREE.Mesh(hWristGeo, sharedMats.skin);
-    hWrist.scale.set(0.86, 1.15, 1.0);
+    hWrist.scale.set(0.84, 1.12, 1.0);
     this.humanHandRoot.add(hWrist);
 
-    // Sculpted Anatomical Palm (metacarpal arch + fleshy thenar & hypothenar pads)
-    const palmCoreGeo = new THREE.SphereGeometry(0.21, 24, 18);
-    const palmBridgeGeo = new THREE.BoxGeometry(0.105, 0.35, 0.21);
-    const thenarGeo = new THREE.SphereGeometry(0.105, 18, 14);
-    const hypothenarGeo = new THREE.SphereGeometry(0.088, 18, 14);
-    this.geometries.push(palmCoreGeo, palmBridgeGeo, thenarGeo, hypothenarGeo);
+    this.humanWristBridge = new THREE.Mesh(hWristBridgeGeo, sharedMats.skin);
+    this.humanWristBridge.scale.set(0.82, 0.1, 1.08);
+    this.humanHandRoot.add(this.humanWristBridge);
 
-    const palmCore = new THREE.Mesh(palmCoreGeo, sharedMats.skin);
-    palmCore.scale.set(0.36, 1.06, 0.78);
-    palmCore.position.set(0, 0, 0.155);
-    this.humanPalmGroup.add(palmCore);
+    // 5. Sculpted Cartoon-ish Anatomical Palm (rounded trapezoid metacarpal body + heel taper + knuckle ridge + finger webs + plump thenar/hypothenar pads!)
+    const palmMainGeo = new RoundedBoxGeometry(0.132, 0.355, 0.245, 4, 0.056);
+    const palmHeelGeo = new RoundedBoxGeometry(0.122, 0.275, 0.155, 4, 0.052);
+    const palmCreaseGeo = new THREE.SphereGeometry(0.145, 20, 14);
+    const knuckleDomeGeo = new THREE.SphereGeometry(0.054, 16, 12);
+    const webBridgeGeo = new THREE.SphereGeometry(0.044, 14, 12);
+    const thenarPadGeo = new THREE.SphereGeometry(0.112, 20, 14);
+    const thumbWebGeo = new THREE.CylinderGeometry(0.046, 0.068, 0.145, 16);
+    const hypothenarPadGeo = new THREE.SphereGeometry(0.095, 18, 14);
+    this.geometries.push(
+      palmMainGeo,
+      palmHeelGeo,
+      palmCreaseGeo,
+      knuckleDomeGeo,
+      webBridgeGeo,
+      thenarPadGeo,
+      thumbWebGeo,
+      hypothenarPadGeo,
+    );
 
-    // Soft padded palm center crease
-    const palmPad = new THREE.Mesh(palmCoreGeo, sharedMats.skinShadow);
-    palmPad.scale.set(0.26, 0.84, 0.62);
-    palmPad.position.set(this.thumbSign * 0.032, -0.01, 0.16);
-    this.humanPalmGroup.add(palmPad);
+    // Broad sculpted metacarpal palm body
+    const palmMain = new THREE.Mesh(palmMainGeo, sharedMats.skin);
+    palmMain.position.set(0, 0.002, 0.165);
+    this.humanPalmGroup.add(palmMain);
 
-    // Thenar (thumb-base) muscle mound
-    const thenar = new THREE.Mesh(thenarGeo, sharedMats.skin);
-    thenar.scale.set(0.75, 0.92, 1.12);
-    thenar.position.set(this.thumbSign * 0.055, 0.095, 0.11);
+    // Smooth wrist-to-palm heel taper
+    const palmHeel = new THREE.Mesh(palmHeelGeo, sharedMats.skin);
+    palmHeel.position.set(0, -0.005, 0.072);
+    this.humanPalmGroup.add(palmHeel);
+
+    // Subtle rosy cupped inner-palm center pad (facing thumbSign * X)
+    const palmCrease = new THREE.Mesh(palmCreaseGeo, sharedMats.skinShadow);
+    palmCrease.scale.set(0.24, 0.85, 0.68);
+    palmCrease.position.set(this.thumbSign * 0.045, -0.015, 0.168);
+    this.humanPalmGroup.add(palmCrease);
+
+    // Plump expressive Thenar (thumb muscle mound) on top-inner palm
+    const thenar = new THREE.Mesh(thenarPadGeo, sharedMats.skin);
+    thenar.scale.set(0.76, 0.92, 1.15);
+    thenar.position.set(this.thumbSign * 0.056, 0.108, 0.112);
     this.humanPalmGroup.add(thenar);
 
-    // Hypothenar (pinky-heel) muscle mound
-    const hypothenar = new THREE.Mesh(hypothenarGeo, sharedMats.skin);
-    hypothenar.scale.set(0.72, 0.95, 1.15);
-    hypothenar.position.set(fSign * 0.025, -0.145, 0.105);
+    // Soft fleshy thumb web (purlicue) bridging palm edge to thumb base
+    const thumbWeb = new THREE.Mesh(thumbWebGeo, sharedMats.skin);
+    thumbWeb.rotation.x = Math.PI / 2 - 0.38;
+    thumbWeb.rotation.z = -this.thumbSign * 0.35;
+    thumbWeb.scale.set(0.78, 1.0, 0.92);
+    thumbWeb.position.set(this.thumbSign * 0.045, 0.145, 0.162);
+    this.humanPalmGroup.add(thumbWeb);
+
+    // Plump Hypothenar (pinky-heel outer cushion)
+    const hypothenar = new THREE.Mesh(hypothenarPadGeo, sharedMats.skin);
+    hypothenar.scale.set(0.74, 0.96, 1.18);
+    hypothenar.position.set(fSign * 0.014, -0.145, 0.118);
     this.humanPalmGroup.add(hypothenar);
 
-    // Helper: build a smooth 3-phalanx articulated finger extending along local +Z
-    const buildPhalanxSegment = (
+    // Helper: build a plump, charming cartoon-ish phalanx segment with soft knuckle crease, fingertip pad & cute rounded nail
+    const buildCartoonPhalanx = (
       length: number,
       rBase: number,
       rTip: number,
-      addNail: boolean,
+      isDistal: boolean,
+      addKnuckleCrease: boolean,
       nailNormalX: number,
+      nailTiltY = 0,
     ): THREE.Group => {
       const seg = new THREE.Group();
-      const jointGeo = new THREE.SphereGeometry(rBase * 1.03, 14, 12);
-      const boneGeo = new THREE.CylinderGeometry(rTip, rBase, length, 16);
+      const jointGeo = new THREE.SphereGeometry(rBase * 1.04, 16, 14);
+      const boneGeo = new THREE.CylinderGeometry(rTip, rBase, length, 18);
       this.geometries.push(jointGeo, boneGeo);
 
       const joint = new THREE.Mesh(jointGeo, sharedMats.skin);
       seg.add(joint);
+
+      if (addKnuckleCrease) {
+        // Subtle rosy cartoon knuckle cushion/wrinkle accent on the dorsal outer bend
+        const creaseGeo = new THREE.SphereGeometry(rBase * 0.88, 12, 10);
+        this.geometries.push(creaseGeo);
+        const crease = new THREE.Mesh(creaseGeo, sharedMats.skinShadow);
+        crease.scale.set(0.45, 0.92, 0.52);
+        crease.position.set(nailNormalX * (rBase * 0.68), 0, 0);
+        seg.add(crease);
+      }
 
       const bone = new THREE.Mesh(boneGeo, sharedMats.skin);
       bone.rotation.x = Math.PI / 2;
       bone.position.z = length * 0.5;
       seg.add(bone);
 
-      if (addNail) {
-        // Rounded fingertip dome
-        const tipGeo = new THREE.SphereGeometry(rTip * 0.98, 14, 12);
-        const nailGeo = new THREE.SphereGeometry(rTip * 0.82, 12, 10);
-        this.geometries.push(tipGeo, nailGeo);
+      if (isDistal) {
+        // Plump rounded cartoon fingertip dome
+        const tipGeo = new THREE.SphereGeometry(rTip * 1.06, 16, 14);
+        const padGeo = new THREE.SphereGeometry(rTip * 0.92, 14, 12);
+        const nailGeo = new THREE.SphereGeometry(rTip * 0.88, 14, 12);
+        this.geometries.push(tipGeo, padGeo, nailGeo);
 
         const tip = new THREE.Mesh(tipGeo, sharedMats.skin);
-        tip.scale.set(0.95, 0.98, 1.2);
+        tip.scale.set(0.96, 1.02, 1.24);
         tip.position.z = length;
         seg.add(tip);
 
-        // Sculpted glossy fingernail on the dorsal (outer) surface of the distal tip
+        // Soft fleshy fingertip gripping pad on inner (-nailNormalX) side
+        const pad = new THREE.Mesh(padGeo, sharedMats.skinShadow);
+        pad.scale.set(0.45, 0.92, 1.12);
+        pad.position.set(-nailNormalX * (rTip * 0.56), 0, length * 0.68);
+        seg.add(pad);
+
+        // Cute glossy rounded cartoon fingernail on dorsal (+nailNormalX) tip
         const nail = new THREE.Mesh(nailGeo, sharedMats.nail);
-        nail.scale.set(0.32, 0.86, 1.18);
-        nail.position.set(nailNormalX * (rTip * 0.72), 0, length * 0.72);
+        nail.scale.set(0.28, 0.88, 1.15);
+        nail.position.set(
+          nailNormalX * (rTip * 0.82),
+          nailTiltY * (rTip * 0.25),
+          length * 0.72,
+        );
         seg.add(nail);
       }
 
       return seg;
     };
 
-    // 4 Articulated Fingers: Index, Middle, Ring, Pinky
-    const fingerSpecs = [
-      { y: 0.155, z: 0.255, L1: 0.195, L2: 0.132, L3: 0.098, r: 0.041, curlBias: -0.06, splayY: 0.06 },  // Index
-      { y: 0.052, z: 0.268, L1: 0.215, L2: 0.146, L3: 0.104, r: 0.043, curlBias: 0.0, splayY: 0.01 },    // Middle
-      { y: -0.052, z: 0.260, L1: 0.198, L2: 0.134, L3: 0.098, r: 0.040, curlBias: 0.05, splayY: -0.03 }, // Ring
-      { y: -0.148, z: 0.238, L1: 0.158, L2: 0.104, L3: 0.082, r: 0.034, curlBias: 0.12, splayY: -0.08 }, // Pinky
+    // Plump cartoon-ish 4 Fingers (Index, Middle, Ring, Pinky) with dorsal knuckle domes & interdigital webbing
+    const humanFingerSpecs = [
+      { y: 0.146, z: 0.258, L1: 0.195, L2: 0.132, L3: 0.100, r: 0.049, curlBias: -0.06, splayY: 0.06 },  // Index
+      { y: 0.049, z: 0.272, L1: 0.215, L2: 0.146, L3: 0.106, r: 0.051, curlBias: 0.0, splayY: 0.01 },    // Middle
+      { y: -0.050, z: 0.260, L1: 0.196, L2: 0.134, L3: 0.098, r: 0.048, curlBias: 0.05, splayY: -0.03 }, // Ring
+      { y: -0.142, z: 0.236, L1: 0.156, L2: 0.104, L3: 0.085, r: 0.042, curlBias: 0.12, splayY: -0.08 }, // Pinky
     ];
 
-    for (const sp of fingerSpecs) {
+    for (let i = 0; i < humanFingerSpecs.length; i++) {
+      const sp = humanFingerSpecs[i];
+
+      // Dorsal MCP knuckle mound blending back of hand into finger base
+      const knuckle = new THREE.Mesh(knuckleDomeGeo, sharedMats.skin);
+      knuckle.scale.set(0.82, 0.95, 1.05);
+      knuckle.position.set(fSign * 0.034, sp.y, sp.z - 0.015);
+      this.humanPalmGroup.add(knuckle);
+
+      // Soft interdigital skin web between adjacent fingers
+      if (i < humanFingerSpecs.length - 1) {
+        const next = humanFingerSpecs[i + 1];
+        const web = new THREE.Mesh(webBridgeGeo, sharedMats.skin);
+        web.scale.set(0.76, 1.15, 1.18);
+        web.position.set(fSign * 0.012, (sp.y + next.y) * 0.5, (sp.z + next.z) * 0.5 - 0.012);
+        this.humanPalmGroup.add(web);
+      }
+
       const mcp = new THREE.Group();
-      mcp.position.set(fSign * 0.02, sp.y, sp.z);
-      mcp.add(buildPhalanxSegment(sp.L1, sp.r * 1.05, sp.r * 0.94, false, fSign));
+      mcp.position.set(fSign * 0.016, sp.y, sp.z);
+      mcp.add(buildCartoonPhalanx(sp.L1, sp.r * 1.06, sp.r * 0.94, false, false, fSign));
 
       const pip = new THREE.Group();
       pip.position.z = sp.L1;
-      pip.add(buildPhalanxSegment(sp.L2, sp.r * 0.93, sp.r * 0.84, false, fSign));
+      pip.add(buildCartoonPhalanx(sp.L2, sp.r * 0.94, sp.r * 0.85, false, true, fSign));
 
       const dip = new THREE.Group();
       dip.position.z = sp.L2;
-      dip.add(buildPhalanxSegment(sp.L3, sp.r * 0.83, sp.r * 0.72, true, fSign));
+      dip.add(buildCartoonPhalanx(sp.L3, sp.r * 0.84, sp.r * 0.76, true, true, fSign));
 
       pip.add(dip);
       mcp.add(pip);
@@ -954,23 +1063,23 @@ class ArticulatedRobotArm {
       });
     }
 
-    // 5th Finger: Articulated Opposable Thumb (on thumbSign * X side!)
-    const thumbL1 = 0.165;
-    const thumbL2 = 0.145;
-    const thumbL3 = 0.115;
-    const thumbR = 0.049;
+    // 5th Finger: Plump, Expressive Opposable Cartoon Thumb (upper-inner edge of palm!)
+    const hThumbL1 = 0.145;
+    const hThumbL2 = 0.132;
+    const hThumbL3 = 0.112;
+    const hThumbR = 0.058;
 
     const thumbCmc = new THREE.Group();
-    thumbCmc.position.set(this.thumbSign * 0.055, 0.105, 0.095);
-    thumbCmc.add(buildPhalanxSegment(thumbL1, thumbR * 1.18, thumbR * 0.98, false, this.thumbSign));
+    thumbCmc.position.set(this.thumbSign * 0.062, 0.132, 0.105);
+    thumbCmc.add(buildCartoonPhalanx(hThumbL1, hThumbR * 1.16, hThumbR * 0.98, false, false, this.thumbSign, 0.35));
 
     const thumbMcp = new THREE.Group();
-    thumbMcp.position.z = thumbL1;
-    thumbMcp.add(buildPhalanxSegment(thumbL2, thumbR * 0.97, thumbR * 0.88, false, this.thumbSign));
+    thumbMcp.position.z = hThumbL1;
+    thumbMcp.add(buildCartoonPhalanx(hThumbL2, hThumbR * 0.96, hThumbR * 0.88, false, true, this.thumbSign, 0.35));
 
     const thumbIp = new THREE.Group();
-    thumbIp.position.z = thumbL2;
-    thumbIp.add(buildPhalanxSegment(thumbL3, thumbR * 0.86, thumbR * 0.76, true, this.thumbSign));
+    thumbIp.position.z = hThumbL2;
+    thumbIp.add(buildCartoonPhalanx(hThumbL3, hThumbR * 0.86, hThumbR * 0.80, true, true, this.thumbSign, 0.35));
 
     thumbMcp.add(thumbIp);
     thumbCmc.add(thumbMcp);
@@ -980,14 +1089,505 @@ class ArticulatedRobotArm {
       cmc: thumbCmc,
       mcp: thumbMcp,
       ip: thumbIp,
+      L1: hThumbL1,
+      L2: hThumbL2,
+      L3: hThumbL3,
+      radius: hThumbR,
+    };
+
+    this.humanHandRoot.add(this.humanPalmGroup);
+    this.wristGroup.add(this.humanHandRoot);
+
+    // Shared anatomical specs for Android ('cyborg') and Skeleton ('skeleton') hands
+    const fingerSpecs = [
+      { y: 0.155, z: 0.255, L1: 0.195, L2: 0.132, L3: 0.098, r: 0.041, curlBias: -0.06, splayY: 0.06 },  // Index
+      { y: 0.052, z: 0.268, L1: 0.215, L2: 0.146, L3: 0.104, r: 0.043, curlBias: 0.0, splayY: 0.01 },    // Middle
+      { y: -0.052, z: 0.260, L1: 0.198, L2: 0.134, L3: 0.098, r: 0.040, curlBias: 0.05, splayY: -0.03 }, // Ring
+      { y: -0.148, z: 0.238, L1: 0.158, L2: 0.104, L3: 0.082, r: 0.034, curlBias: 0.12, splayY: -0.08 }, // Pinky
+    ];
+    const thumbL1 = 0.165;
+    const thumbL2 = 0.145;
+    const thumbL3 = 0.115;
+    const thumbR = 0.049;
+
+    // ========================================================================
+    // C. ANDROID / HUMAN-LIKE ROBOT 5-FINGER HAND & ARM ('cyborg')
+    // ========================================================================
+
+    // 1. Android Upper Arm (carbon endoskeleton + contoured white-titanium armor + chrome hydraulic piston)
+    const cUpperCoreGeo = new THREE.CylinderGeometry(0.115, 0.142, this.L1 - 0.16, 18);
+    const cUpperArmorGeo = new THREE.CylinderGeometry(0.155, 0.185, this.L1 * 0.68, 12);
+    const cUpperPistonGeo = new THREE.CylinderGeometry(0.026, 0.026, this.L1 * 0.78, 12);
+    this.geometries.push(cUpperCoreGeo, cUpperArmorGeo, cUpperPistonGeo);
+
+    const cUpperCore = new THREE.Mesh(cUpperCoreGeo, sharedMats.carbon);
+    cUpperCore.position.y = this.L1 * 0.5;
+    this.cyborgUpperGroup.add(cUpperCore);
+
+    const cUpperArmor = new THREE.Mesh(cUpperArmorGeo, sharedMats.cyborgArmor);
+    cUpperArmor.scale.set(0.86, 1.0, 1.08);
+    cUpperArmor.position.y = this.L1 * 0.52;
+    this.cyborgUpperGroup.add(cUpperArmor);
+
+    const cUpperPiston = new THREE.Mesh(cUpperPistonGeo, sharedMats.cyborgChrome);
+    cUpperPiston.position.set(sx * 0.135, this.L1 * 0.48, 0.03);
+    this.cyborgUpperGroup.add(cUpperPiston);
+    this.upperArmGroup.add(this.cyborgUpperGroup);
+
+    // 2. Android Elbow Servo Hub (dark actuator + titanium cap + glowing LED ring)
+    const cElbowHubGeo = new THREE.SphereGeometry(0.158, 20, 16);
+    const cElbowAxleGeo = new THREE.CylinderGeometry(0.115, 0.115, 0.34, 18);
+    const cElbowLedGeo = new THREE.TorusGeometry(0.165, 0.015, 10, 28);
+    this.geometries.push(cElbowHubGeo, cElbowAxleGeo, cElbowLedGeo);
+
+    const cElbowHub = new THREE.Mesh(cElbowHubGeo, sharedMats.darkMetal);
+    const cElbowAxle = new THREE.Mesh(cElbowAxleGeo, sharedMats.cyborgArmor);
+    cElbowAxle.rotation.z = Math.PI / 2;
+    const cElbowLed = new THREE.Mesh(cElbowLedGeo, this.ledMat);
+    this.cyborgElbowGroup.add(cElbowHub, cElbowAxle, cElbowLed);
+    this.elbowJointMesh.add(this.cyborgElbowGroup);
+
+    // 3. Android Forearm (tapered carbon shaft + dorsal armor shell + twin chrome hydraulic rods + LED wrist ring)
+    const cForeCoreGeo = new THREE.CylinderGeometry(0.088, 0.125, this.L2 - 0.12, 18);
+    const cForeArmorGeo = new THREE.CylinderGeometry(0.115, 0.155, this.L2 * 0.64, 12);
+    const cForeRodGeo = new THREE.CylinderGeometry(0.02, 0.02, this.L2 * 0.78, 12);
+    const cWristRingGeo = new THREE.TorusGeometry(0.112, 0.015, 10, 24);
+    this.geometries.push(cForeCoreGeo, cForeArmorGeo, cForeRodGeo, cWristRingGeo);
+
+    const cForeCore = new THREE.Mesh(cForeCoreGeo, sharedMats.carbon);
+    cForeCore.position.y = this.L2 * 0.5;
+    this.cyborgForearmGroup.add(cForeCore);
+
+    const cForeArmor = new THREE.Mesh(cForeArmorGeo, sharedMats.cyborgArmor);
+    cForeArmor.scale.set(0.84, 1.0, 1.06);
+    cForeArmor.position.y = this.L2 * 0.44;
+    this.cyborgForearmGroup.add(cForeArmor);
+
+    for (const rodSign of [-1, 1]) {
+      const rod = new THREE.Mesh(cForeRodGeo, sharedMats.cyborgChrome);
+      rod.position.set(rodSign * 0.105, this.L2 * 0.54, 0.025);
+      this.cyborgForearmGroup.add(rod);
+    }
+
+    const cForeLed = new THREE.Mesh(cWristRingGeo, this.ledMat);
+    cForeLed.rotation.x = Math.PI / 2;
+    cForeLed.position.y = this.L2 - 0.14;
+    this.cyborgForearmGroup.add(cForeLed);
+    this.forearmGroup.add(this.cyborgForearmGroup);
+
+    // 4. Android Wrist & Armored 5-Finger Humanoid Hand
+    const cWristBallGeo = new THREE.SphereGeometry(0.108, 18, 14);
+    const cWristCollarGeo = new THREE.TorusGeometry(0.112, 0.016, 10, 24);
+    this.geometries.push(cWristBallGeo, cWristCollarGeo);
+
+    const cWristBall = new THREE.Mesh(cWristBallGeo, sharedMats.darkMetal);
+    cWristBall.scale.set(0.86, 1.12, 1.0);
+    const cWristCollar = new THREE.Mesh(cWristCollarGeo, this.ledMat);
+    cWristCollar.scale.set(0.86, 1.12, 1.0);
+    cWristCollar.position.z = 0.03;
+    this.cyborgHandRoot.add(cWristBall, cWristCollar);
+
+    // Armored Palm Chassis (carbon inner frame + sculpted titanium dorsal plate + glowing LED core + thumb actuator)
+    const cPalmFrameGeo = new THREE.BoxGeometry(0.105, 0.34, 0.235);
+    const cPalmDorsalGeo = new THREE.BoxGeometry(0.052, 0.31, 0.215);
+    const cPalmLedGeo = new THREE.BoxGeometry(0.018, 0.16, 0.075);
+    const cPalmPadGeo = new THREE.BoxGeometry(0.032, 0.24, 0.165);
+    const cThumbHousingGeo = new THREE.CylinderGeometry(0.068, 0.078, 0.12, 14);
+    const cKnuckleBarGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.34, 14);
+    this.geometries.push(
+      cPalmFrameGeo,
+      cPalmDorsalGeo,
+      cPalmLedGeo,
+      cPalmPadGeo,
+      cThumbHousingGeo,
+      cKnuckleBarGeo,
+    );
+
+    const cPalmFrame = new THREE.Mesh(cPalmFrameGeo, sharedMats.carbon);
+    cPalmFrame.position.set(0, 0, 0.155);
+    this.cyborgPalmGroup.add(cPalmFrame);
+
+    // Dorsal titanium armor shell (outer face = fSign * X)
+    const cPalmDorsal = new THREE.Mesh(cPalmDorsalGeo, sharedMats.cyborgArmor);
+    cPalmDorsal.position.set(fSign * 0.045, 0, 0.155);
+    this.cyborgPalmGroup.add(cPalmDorsal);
+
+    // Glowing dorsal energy bar (reacts dynamically to LED_COLORS[pose.led])
+    const cPalmLed = new THREE.Mesh(cPalmLedGeo, this.ledMat);
+    cPalmLed.position.set(fSign * 0.072, 0, 0.155);
+    this.cyborgPalmGroup.add(cPalmLed);
+
+    // Inner palmar rubberized grip plate (inner face = thumbSign * X)
+    const cPalmPad = new THREE.Mesh(cPalmPadGeo, sharedMats.rubber);
+    cPalmPad.position.set(this.thumbSign * 0.054, -0.01, 0.16);
+    this.cyborgPalmGroup.add(cPalmPad);
+
+    // Transverse metallic knuckle bridge across the 4 MCP joints
+    const cKnuckleBar = new THREE.Mesh(cKnuckleBarGeo, sharedMats.cyborgChrome);
+    cKnuckleBar.position.set(fSign * 0.02, 0.005, 0.252);
+    this.cyborgPalmGroup.add(cKnuckleBar);
+
+    // Thumb servo housing (thenar module)
+    const cThumbHousing = new THREE.Mesh(cThumbHousingGeo, sharedMats.cyborgArmor);
+    cThumbHousing.rotation.x = Math.PI / 2;
+    cThumbHousing.position.set(this.thumbSign * 0.055, 0.095, 0.105);
+    this.cyborgPalmGroup.add(cThumbHousing);
+
+    // Helper: build an armored robotic phalanx with transverse servo hinge pin, armor plate & rubber fingertip pad
+    const buildCyborgPhalanx = (
+      length: number,
+      rBase: number,
+      rTip: number,
+      isDistal: boolean,
+      outerNormalX: number,
+    ): THREE.Group => {
+      const seg = new THREE.Group();
+
+      // Transverse dark-metal servo pin along local Y (hinge axis!)
+      const pinGeo = new THREE.CylinderGeometry(rBase * 0.72, rBase * 0.72, rBase * 2.35, 14);
+      const pinCapGeo = new THREE.CylinderGeometry(rBase * 0.42, rBase * 0.42, rBase * 2.55, 12);
+      const coreGeo = new THREE.CylinderGeometry(rTip * 0.84, rBase * 0.86, length, 12);
+      const plateGeo = new THREE.BoxGeometry(rBase * 0.85, rBase * 1.48, length * 0.82);
+      this.geometries.push(pinGeo, pinCapGeo, coreGeo, plateGeo);
+
+      const pin = new THREE.Mesh(pinGeo, sharedMats.darkMetal);
+      const pinCap = new THREE.Mesh(pinCapGeo, sharedMats.cyborgChrome);
+      seg.add(pin, pinCap);
+
+      const core = new THREE.Mesh(coreGeo, sharedMats.carbon);
+      core.rotation.x = Math.PI / 2;
+      core.position.z = length * 0.5;
+      seg.add(core);
+
+      // Sculpted titanium dorsal armor plate on outer surface
+      const plate = new THREE.Mesh(plateGeo, sharedMats.cyborgArmor);
+      plate.position.set(outerNormalX * (rBase * 0.46), 0, length * 0.5);
+      seg.add(plate);
+
+      if (isDistal) {
+        const tipDomeGeo = new THREE.SphereGeometry(rTip * 0.96, 14, 12);
+        const gripPadGeo = new THREE.BoxGeometry(rTip * 0.65, rTip * 1.38, length * 0.76);
+        this.geometries.push(tipDomeGeo, gripPadGeo);
+
+        const tipDome = new THREE.Mesh(tipDomeGeo, sharedMats.cyborgArmor);
+        tipDome.scale.set(0.92, 0.96, 1.18);
+        tipDome.position.z = length;
+        seg.add(tipDome);
+
+        // Dark rubberized tactile grip pad on inner gripping surface (-outerNormalX)
+        const gripPad = new THREE.Mesh(gripPadGeo, sharedMats.rubber);
+        gripPad.position.set(-outerNormalX * (rTip * 0.58), 0, length * 0.64);
+        seg.add(gripPad);
+      }
+
+      return seg;
+    };
+
+    for (const sp of fingerSpecs) {
+      const mcp = new THREE.Group();
+      mcp.position.set(fSign * 0.02, sp.y, sp.z);
+      mcp.add(buildCyborgPhalanx(sp.L1, sp.r * 1.04, sp.r * 0.92, false, fSign));
+
+      const pip = new THREE.Group();
+      pip.position.z = sp.L1;
+      pip.add(buildCyborgPhalanx(sp.L2, sp.r * 0.92, sp.r * 0.82, false, fSign));
+
+      const dip = new THREE.Group();
+      dip.position.z = sp.L2;
+      dip.add(buildCyborgPhalanx(sp.L3, sp.r * 0.82, sp.r * 0.72, true, fSign));
+
+      pip.add(dip);
+      mcp.add(pip);
+      this.cyborgPalmGroup.add(mcp);
+
+      this.cyborgFingers.push({
+        mcp,
+        pip,
+        dip,
+        L1: sp.L1,
+        L2: sp.L2,
+        L3: sp.L3,
+        radius: sp.r,
+        curlBias: sp.curlBias,
+        splayY: sp.splayY,
+      });
+    }
+
+    const cThumbCmc = new THREE.Group();
+    cThumbCmc.position.set(this.thumbSign * 0.055, 0.105, 0.095);
+    cThumbCmc.add(buildCyborgPhalanx(thumbL1, thumbR * 1.14, thumbR * 0.96, false, this.thumbSign));
+
+    const cThumbMcp = new THREE.Group();
+    cThumbMcp.position.z = thumbL1;
+    cThumbMcp.add(buildCyborgPhalanx(thumbL2, thumbR * 0.95, thumbR * 0.86, false, this.thumbSign));
+
+    const cThumbIp = new THREE.Group();
+    cThumbIp.position.z = thumbL2;
+    cThumbIp.add(buildCyborgPhalanx(thumbL3, thumbR * 0.84, thumbR * 0.74, true, this.thumbSign));
+
+    cThumbMcp.add(cThumbIp);
+    cThumbCmc.add(cThumbMcp);
+    this.cyborgPalmGroup.add(cThumbCmc);
+
+    this.cyborgThumb = {
+      cmc: cThumbCmc,
+      mcp: cThumbMcp,
+      ip: cThumbIp,
       L1: thumbL1,
       L2: thumbL2,
       L3: thumbL3,
       radius: thumbR,
     };
 
-    this.humanHandRoot.add(this.humanPalmGroup);
-    this.wristGroup.add(this.humanHandRoot);
+    this.cyborgHandRoot.add(this.cyborgPalmGroup);
+    this.wristGroup.add(this.cyborgHandRoot);
+
+    // ========================================================================
+    // D. ANATOMICAL SKELETON 5-FINGER HAND & ARM ('skeleton')
+    // ========================================================================
+
+    // Helper: build an hourglass long bone oriented along local +Y from y=0 to y=length
+    const buildLongBoneY = (
+      length: number,
+      rShaft: number,
+      rProx: number,
+      rDist: number,
+    ): THREE.Group => {
+      const grp = new THREE.Group();
+      const shaftGeo = new THREE.CylinderGeometry(rShaft * 0.94, rShaft * 1.06, length * 0.84, 14);
+      const proxFlareGeo = new THREE.CylinderGeometry(rShaft * 1.04, rProx * 0.92, length * 0.14, 14);
+      const distFlareGeo = new THREE.CylinderGeometry(rDist * 0.92, rShaft * 0.96, length * 0.14, 14);
+      const proxHeadGeo = new THREE.SphereGeometry(rProx, 14, 12);
+      const distCondyleGeo = new THREE.SphereGeometry(rDist * 0.82, 14, 12);
+      this.geometries.push(shaftGeo, proxFlareGeo, distFlareGeo, proxHeadGeo, distCondyleGeo);
+
+      const shaft = new THREE.Mesh(shaftGeo, sharedMats.bone);
+      shaft.position.y = length * 0.5;
+      grp.add(shaft);
+
+      const proxFlare = new THREE.Mesh(proxFlareGeo, sharedMats.bone);
+      proxFlare.position.y = length * 0.1;
+      grp.add(proxFlare);
+
+      const distFlare = new THREE.Mesh(distFlareGeo, sharedMats.bone);
+      distFlare.position.y = length * 0.9;
+      grp.add(distFlare);
+
+      const proxHead = new THREE.Mesh(proxHeadGeo, sharedMats.bone);
+      proxHead.scale.set(1.05, 0.92, 1.05);
+      proxHead.position.y = rProx * 0.45;
+      grp.add(proxHead);
+
+      // Paired anatomical condyles at distal epiphysis
+      for (const cSign of [-1, 1]) {
+        const condyle = new THREE.Mesh(distCondyleGeo, sharedMats.bone);
+        condyle.position.set(cSign * rDist * 0.42, length - rDist * 0.45, 0);
+        grp.add(condyle);
+      }
+
+      return grp;
+    };
+
+    // 1. Skeleton Upper Arm — Humerus
+    this.skelUpperGroup.add(buildLongBoneY(this.L1, 0.068, 0.135, 0.125));
+    this.upperArmGroup.add(this.skelUpperGroup);
+
+    // 2. Skeleton Elbow — Olecranon & Trochlea Joint Socket
+    const sElbowSocketGeo = new THREE.SphereGeometry(0.088, 16, 12);
+    const sOlecranonGeo = new THREE.SphereGeometry(0.082, 14, 12);
+    this.geometries.push(sElbowSocketGeo, sOlecranonGeo);
+
+    const sElbowSocket = new THREE.Mesh(sElbowSocketGeo, sharedMats.boneDark);
+    const sOlecranon = new THREE.Mesh(sOlecranonGeo, sharedMats.bone);
+    sOlecranon.scale.set(1.22, 0.95, 1.12);
+    sOlecranon.position.set(0, -0.025, -0.035);
+    this.skelElbowGroup.add(sElbowSocket, sOlecranon);
+    this.elbowJointMesh.add(this.skelElbowGroup);
+
+    // 3. Skeleton Forearm — Dual Parallel Radius & Ulna Bones!
+    const radiusBone = buildLongBoneY(this.L2, 0.038, 0.062, 0.072);
+    radiusBone.position.set(sx * 0.056, 0, 0.015);
+    radiusBone.rotation.z = -sx * 0.014;
+    this.skelForearmGroup.add(radiusBone);
+
+    const ulnaBone = buildLongBoneY(this.L2, 0.035, 0.072, 0.056);
+    ulnaBone.position.set(-sx * 0.056, 0, -0.015);
+    ulnaBone.rotation.z = sx * 0.014;
+    this.skelForearmGroup.add(ulnaBone);
+    this.forearmGroup.add(this.skelForearmGroup);
+
+    // 4. Skeleton Wrist (Carpal Cluster) + 5 Radiating Metacarpals + Hourglass Bone Phalanges
+    const carpalGeo = new THREE.SphereGeometry(0.036, 12, 10);
+    const carpalCoreGeo = new THREE.SphereGeometry(0.052, 12, 10);
+    this.geometries.push(carpalGeo, carpalCoreGeo);
+
+    const carpalCore = new THREE.Mesh(carpalCoreGeo, sharedMats.boneDark);
+    carpalCore.scale.set(0.68, 1.45, 0.85);
+    carpalCore.position.set(0, 0, 0.03);
+    this.skelHandRoot.add(carpalCore);
+
+    // 7 sculpted carpal bone nodules in proximal & distal rows
+    const carpalOffsets: [number, number, number, number][] = [
+      [0.01 * this.thumbSign, 0.085, 0.022, 1.05],
+      [0.0, 0.028, 0.016, 1.0],
+      [0.0, -0.032, 0.018, 0.98],
+      [-0.008 * this.thumbSign, -0.088, 0.024, 0.92],
+      [0.02 * this.thumbSign, 0.072, 0.066, 1.04],
+      [0.005 * fSign, 0.008, 0.068, 1.02],
+      [0.005 * fSign, -0.058, 0.064, 0.96],
+    ];
+    for (const [cx, cy, cz, sc] of carpalOffsets) {
+      const nodule = new THREE.Mesh(carpalGeo, sharedMats.bone);
+      nodule.scale.set(0.82 * sc, 1.05 * sc, 0.95 * sc);
+      nodule.position.set(cx, cy, cz);
+      this.skelPalmGroup.add(nodule);
+    }
+
+    // Helper: build an hourglass bone segment along local +Z from z=0 to z=length
+    const buildBonePhalanxZ = (
+      length: number,
+      rBase: number,
+      rTip: number,
+      isDistal: boolean,
+    ): THREE.Group => {
+      const seg = new THREE.Group();
+      const avgR = (rBase + rTip) * 0.5;
+      const shaftR = avgR * 0.58;
+
+      const socketGeo = new THREE.SphereGeometry(rBase * 0.74, 10, 8);
+      const baseCondyleGeo = new THREE.SphereGeometry(rBase * 0.96, 12, 10);
+      const shaftGeo = new THREE.CylinderGeometry(shaftR * 0.9, shaftR * 1.05, Math.max(0.02, length * 0.76), 12);
+      this.geometries.push(socketGeo, baseCondyleGeo, shaftGeo);
+
+      // Subtle dark recessed joint cartilage inside articulation
+      const socket = new THREE.Mesh(socketGeo, sharedMats.boneDark);
+      socket.position.z = -rBase * 0.14;
+      seg.add(socket);
+
+      // Flared proximal epiphysis base
+      const baseCondyle = new THREE.Mesh(baseCondyleGeo, sharedMats.bone);
+      baseCondyle.scale.set(0.92, 1.12, 0.82);
+      baseCondyle.position.z = rBase * 0.42;
+      seg.add(baseCondyle);
+
+      // Pinched slender diaphysis bone shaft
+      const shaft = new THREE.Mesh(shaftGeo, sharedMats.bone);
+      shaft.rotation.x = Math.PI / 2;
+      shaft.position.z = length * 0.5;
+      seg.add(shaft);
+
+      if (isDistal) {
+        // Distal ungual tuberosity (classic rounded bony fingertip spade)
+        const tipGeo = new THREE.SphereGeometry(rTip * 0.92, 12, 10);
+        this.geometries.push(tipGeo);
+        const tip = new THREE.Mesh(tipGeo, sharedMats.bone);
+        tip.scale.set(0.76, 1.05, 1.18);
+        tip.position.z = length - rTip * 0.25;
+        seg.add(tip);
+      } else {
+        // Paired distal trochlea condyles (iconic skeletal knuckle bulge!)
+        const headGeo = new THREE.SphereGeometry(rTip * 0.78, 10, 8);
+        this.geometries.push(headGeo);
+        for (const yOff of [-1, 1]) {
+          const head = new THREE.Mesh(headGeo, sharedMats.bone);
+          head.position.set(0, yOff * rTip * 0.34, length - rTip * 0.38);
+          seg.add(head);
+        }
+      }
+
+      return seg;
+    };
+
+    // Helper: connect a metacarpal bone from carpal start point to knuckle end point
+    const addMetacarpalBone = (
+      from: THREE.Vector3,
+      to: THREE.Vector3,
+      rBase: number,
+      rHead: number,
+    ): void => {
+      const delta = new THREE.Vector3().subVectors(to, from);
+      const len = delta.length();
+      const holder = new THREE.Group();
+      holder.position.copy(from);
+      holder.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), delta.clone().normalize());
+      holder.add(buildBonePhalanxZ(len, rBase, rHead, false));
+      this.skelPalmGroup.add(holder);
+    };
+
+    // 4 Radiating Metacarpals + 4 Articulated Bone Fingers (with real open gaps between metacarpals!)
+    const metacarpalOriginsY = [0.068, 0.022, -0.026, -0.068];
+    for (let i = 0; i < fingerSpecs.length; i++) {
+      const sp = fingerSpecs[i];
+      const carpalPt = new THREE.Vector3(fSign * 0.008, metacarpalOriginsY[i], 0.068);
+      const mcpPt = new THREE.Vector3(fSign * 0.02, sp.y, sp.z);
+      addMetacarpalBone(carpalPt, mcpPt, sp.r * 0.92, sp.r * 1.08);
+
+      const mcp = new THREE.Group();
+      mcp.position.copy(mcpPt);
+      mcp.add(buildBonePhalanxZ(sp.L1, sp.r * 1.02, sp.r * 0.9, false));
+
+      const pip = new THREE.Group();
+      pip.position.z = sp.L1;
+      pip.add(buildBonePhalanxZ(sp.L2, sp.r * 0.88, sp.r * 0.78, false));
+
+      const dip = new THREE.Group();
+      dip.position.z = sp.L2;
+      dip.add(buildBonePhalanxZ(sp.L3, sp.r * 0.76, sp.r * 0.68, true));
+
+      pip.add(dip);
+      mcp.add(pip);
+      this.skelPalmGroup.add(mcp);
+
+      this.skelFingers.push({
+        mcp,
+        pip,
+        dip,
+        L1: sp.L1,
+        L2: sp.L2,
+        L3: sp.L3,
+        radius: sp.r,
+        curlBias: sp.curlBias,
+        splayY: sp.splayY,
+      });
+    }
+
+    // 5th Bone: Thumb Trapezium Bridge + 3-Segment Skeletal Thumb
+    addMetacarpalBone(
+      new THREE.Vector3(this.thumbSign * 0.018, 0.072, 0.052),
+      new THREE.Vector3(this.thumbSign * 0.055, 0.105, 0.095),
+      thumbR * 0.85,
+      thumbR * 0.95,
+    );
+
+    const sThumbCmc = new THREE.Group();
+    sThumbCmc.position.set(this.thumbSign * 0.055, 0.105, 0.095);
+    sThumbCmc.add(buildBonePhalanxZ(thumbL1, thumbR * 1.06, thumbR * 0.94, false));
+
+    const sThumbMcp = new THREE.Group();
+    sThumbMcp.position.z = thumbL1;
+    sThumbMcp.add(buildBonePhalanxZ(thumbL2, thumbR * 0.92, thumbR * 0.82, false));
+
+    const sThumbIp = new THREE.Group();
+    sThumbIp.position.z = thumbL2;
+    sThumbIp.add(buildBonePhalanxZ(thumbL3, thumbR * 0.8, thumbR * 0.72, true));
+
+    sThumbMcp.add(sThumbIp);
+    sThumbCmc.add(sThumbMcp);
+    this.skelPalmGroup.add(sThumbCmc);
+
+    this.skelThumb = {
+      cmc: sThumbCmc,
+      mcp: sThumbMcp,
+      ip: sThumbIp,
+      L1: thumbL1,
+      L2: thumbL2,
+      L3: thumbL3,
+      radius: thumbR,
+    };
+
+    this.skelHandRoot.add(this.skelPalmGroup);
+    this.wristGroup.add(this.skelHandRoot);
+
     this.root.add(this.wristGroup);
 
     // Initialize default visibility ('robot')
@@ -1016,20 +1616,106 @@ class ArticulatedRobotArm {
   setStyle(style: HandsStyle): void {
     this.handsStyle = style;
     const isRobot = style === 'robot';
+    const isHuman = style === 'human';
+    const isCyborg = style === 'cyborg';
+    const isSkeleton = style === 'skeleton';
+
     this.robotBaseGroup.visible = isRobot;
     this.robotUpperGroup.visible = isRobot;
     this.robotElbowGroup.visible = isRobot;
     this.robotForearmGroup.visible = isRobot;
     this.robotWristGroup.visible = isRobot;
 
-    this.humanUpperGroup.visible = !isRobot;
-    this.humanElbowGroup.visible = !isRobot;
-    this.humanForearmGroup.visible = !isRobot;
-    this.humanHandRoot.visible = !isRobot;
+    this.humanUpperGroup.visible = isHuman;
+    this.humanElbowGroup.visible = isHuman;
+    this.humanForearmGroup.visible = isHuman;
+    this.humanHandRoot.visible = isHuman;
+
+    this.cyborgUpperGroup.visible = isCyborg;
+    this.cyborgElbowGroup.visible = isCyborg;
+    this.cyborgForearmGroup.visible = isCyborg;
+    this.cyborgHandRoot.visible = isCyborg;
+
+    this.skelUpperGroup.visible = isSkeleton;
+    this.skelElbowGroup.visible = isSkeleton;
+    this.skelForearmGroup.visible = isSkeleton;
+    this.skelHandRoot.visible = isSkeleton;
   }
 
   setBreathPhase(phaseRad: number): void {
     this.breathPhase = phaseRad;
+  }
+
+  private applyFiveFingerPose(
+    handRoot: THREE.Group,
+    palmGroup: THREE.Group,
+    fingers: FingerJointChain[],
+    thumb: ThumbJointChain,
+    pose: ArmTargetPose,
+    jaw: number,
+  ): void {
+    // Scale cartoon human hand generously (expressive goofy-cartoon proportion) and auto-scale for wide slices
+    const isHumanHand = handRoot === this.humanHandRoot;
+    const handScale = isHumanHand
+      ? Math.max(1.28, Math.min(2.18, jaw / 0.38))
+      : Math.max(1.02, Math.min(2.05, jaw / 0.49));
+    handRoot.scale.setScalar(handScale);
+
+    const localJaw = jaw / handScale;
+    const openness = Math.max(0, Math.min(1, (localJaw - 0.16) / 0.32));
+    const fSign: 1 | -1 = this.thumbSign === 1 ? -1 : 1;
+    const isIdle = pose.led === 'idle';
+
+    // Keep palm closely anchored to the wrist joint and seated back so fingertips—not palm—contact the cube (zero clipping!)
+    const palmX = fSign * Math.min(0.055, localJaw * 0.14);
+    const palmZ = isHumanHand
+      ? Math.max(-0.18, -0.095 - Math.max(0, localJaw - 0.3) * 0.35)
+      : Math.max(-0.12, 0.0 - Math.max(0, localJaw - 0.34) * 0.36);
+    palmGroup.position.set(palmX, 0, palmZ);
+
+    // Bridge human wrist smoothly into the heel of the palm
+    if (isHumanHand) {
+      const targetHeel = new THREE.Vector3(palmX, 0, Math.max(0.03, palmZ + 0.08));
+      const bridgeLen = Math.max(0.04, targetHeel.length());
+      this.humanWristBridge.position.copy(targetHeel).multiplyScalar(0.5);
+      this.humanWristBridge.scale.set(0.84, bridgeLen + 0.03, 1.12);
+      this.humanWristBridge.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        targetHeel.clone().normalize(),
+      );
+    }
+
+    // Articulate the 4 fingers (Index, Middle, Ring, Pinky) so fingertip pads cradle x = fSign * localJaw
+    for (let i = 0; i < fingers.length; i++) {
+      const fn = fingers[i];
+      const idleWave = isIdle ? Math.sin(this.breathPhase + i * 0.55) * 0.06 : 0;
+
+      // Solve proximal MCP splay outward so the curled tip lands cleanly on the opposing cube face
+      const baseX = Math.abs(palmX) + 0.02;
+      const neededDeltaX = Math.max(0.02, localJaw + fn.radius * 0.92 - baseX);
+      const reach = fn.L1 + fn.L2 * 0.72 + fn.L3 * 0.35;
+      const rawMcp = Math.asin(Math.max(0.05, Math.min(0.95, neededDeltaX / reach)));
+
+      const mcpRad = rawMcp + 0.24 + (isIdle ? -0.14 + idleWave : 0);
+      const pipCurl = -(0.46 + (1 - openness) * 0.28 + fn.curlBias + (isIdle ? 0.18 + idleWave : 0));
+      const dipCurl = -(0.34 + (1 - openness) * 0.24 + fn.curlBias * 0.7 + (isIdle ? 0.12 : 0));
+
+      fn.mcp.rotation.set(fn.splayY * (0.4 + openness * 0.6), fSign * mcpRad, 0);
+      fn.pip.rotation.set(0, fSign * pipCurl, 0);
+      fn.dip.rotation.set(0, fSign * dipCurl, 0);
+    }
+
+    // Articulate the Opposable Thumb on the thumbSign * X side so thumb pad opposes at x = thumbSign * localJaw
+    const thumbIdleWave = isIdle ? Math.sin(this.breathPhase + 0.9) * 0.05 : 0;
+    const thumbBaseX = this.thumbSign * 0.055 + palmX;
+    const thumbNeeded = Math.max(0.04, localJaw + thumb.radius * 0.95 - this.thumbSign * thumbBaseX);
+    const thumbReach = thumb.L1 + thumb.L2 * 0.78 + thumb.L3 * 0.42;
+    const cmcAbduct = Math.asin(Math.max(0.12, Math.min(0.96, thumbNeeded / thumbReach))) + 0.26;
+
+    // Angle thumb slightly downward (-Y) toward the center of the turning slice to naturally oppose the fingers
+    thumb.cmc.rotation.set(0.18, this.thumbSign * (cmcAbduct + (isIdle ? -0.12 + thumbIdleWave : 0)), 0);
+    thumb.mcp.rotation.set(0.06, -this.thumbSign * (0.34 + (1 - openness) * 0.22 + (isIdle ? 0.14 : 0)), 0);
+    thumb.ip.rotation.set(0, -this.thumbSign * (0.28 + (1 - openness) * 0.18 + (isIdle ? 0.1 : 0)), 0);
   }
 
   /**
@@ -1079,7 +1765,7 @@ class ArticulatedRobotArm {
     this.forearmGroup.position.copy(E);
     this.forearmGroup.quaternion.setFromUnitVectors(upAxis, foreDir);
 
-    // Place & orient Wrist + Gripper / Human Hand
+    // Place & orient Wrist + Gripper / 5-Finger Hand
     this.wristGroup.position.copy(W);
     this.wristGroup.quaternion.copy(pose.wristQuat);
 
@@ -1091,58 +1777,41 @@ class ArticulatedRobotArm {
       this.rightFingerGroup.position.x = jaw;
       this.robotRailMesh.scale.x = Math.max(1.0, (jaw * 2 + 0.16) / 0.95);
 
-      // Update LED color smoothly
       const targetHex = LED_COLORS[pose.led];
       this.ledMat.color.setHex(targetHex);
       this.ledMat.emissive.setHex(targetHex);
+    } else if (this.handsStyle === 'human') {
+      this.applyFiveFingerPose(
+        this.humanHandRoot,
+        this.humanPalmGroup,
+        this.humanFingers,
+        this.humanThumb,
+        pose,
+        jaw,
+      );
+    } else if (this.handsStyle === 'cyborg') {
+      // Update glowing dorsal LED bar, wrist collar, and elbow ring to match choreography phase
+      const targetHex = LED_COLORS[pose.led];
+      this.ledMat.color.setHex(targetHex);
+      this.ledMat.emissive.setHex(targetHex);
+
+      this.applyFiveFingerPose(
+        this.cyborgHandRoot,
+        this.cyborgPalmGroup,
+        this.cyborgFingers,
+        this.cyborgThumb,
+        pose,
+        jaw,
+      );
     } else {
-      // Sculpted 5-Finger Human Hand Kinematics!
-      // Scale gently if grasping huge slices (e.g. big cuboids or 4D tesseracts) so fingertips never clip
-      const handScale = Math.max(1.02, Math.min(2.05, jaw / 0.49));
-      this.humanHandRoot.scale.setScalar(handScale);
-
-      const localJaw = jaw / handScale; // [0.14 .. 0.49]
-      const openness = Math.max(0, Math.min(1, (localJaw - 0.18) / 0.34));
-      const fSign: 1 | -1 = this.thumbSign === 1 ? -1 : 1;
-      const isIdle = pose.led === 'idle';
-
-      // Position palm slightly toward the 4-finger side and back slightly for wide grips
-      const palmX = fSign * Math.min(0.16, localJaw * 0.34);
-      const palmZ = Math.max(-0.12, 0.04 - Math.max(0, localJaw - 0.34) * 0.45);
-      this.humanPalmGroup.position.set(palmX, 0, palmZ);
-
-      // Articulate the 4 fingers (Index, Middle, Ring, Pinky) so fingertip pads cradle x = fSign * localJaw
-      for (let i = 0; i < this.humanFingers.length; i++) {
-        const fn = this.humanFingers[i];
-        const idleWave = isIdle ? Math.sin(this.breathPhase + i * 0.55) * 0.06 : 0;
-
-        // Solve proximal MCP splay outward so the curled tip lands cleanly on the opposing cube face
-        const baseX = Math.abs(palmX) + 0.02;
-        const neededDeltaX = Math.max(0.02, localJaw + fn.radius * 0.92 - baseX);
-        const reach = fn.L1 + fn.L2 * 0.72 + fn.L3 * 0.35;
-        const rawMcp = Math.asin(Math.max(0.05, Math.min(0.95, neededDeltaX / reach)));
-
-        const mcpRad = rawMcp + 0.24 + (isIdle ? -0.14 + idleWave : 0);
-        const pipCurl = -(0.46 + (1 - openness) * 0.28 + fn.curlBias + (isIdle ? 0.18 + idleWave : 0));
-        const dipCurl = -(0.34 + (1 - openness) * 0.24 + fn.curlBias * 0.7 + (isIdle ? 0.12 : 0));
-
-        fn.mcp.rotation.set(fn.splayY * (0.4 + openness * 0.6), fSign * mcpRad, 0);
-        fn.pip.rotation.set(0, fSign * pipCurl, 0);
-        fn.dip.rotation.set(0, fSign * dipCurl, 0);
-      }
-
-      // Articulate the Opposable Thumb on the thumbSign * X side so thumb pad opposes at x = thumbSign * localJaw
-      const th = this.humanThumb;
-      const thumbIdleWave = isIdle ? Math.sin(this.breathPhase + 0.9) * 0.05 : 0;
-      const thumbBaseX = this.thumbSign * 0.055 + palmX;
-      const thumbNeeded = Math.max(0.04, localJaw + th.radius * 0.95 - this.thumbSign * thumbBaseX);
-      const thumbReach = th.L1 + th.L2 * 0.78 + th.L3 * 0.42;
-      const cmcAbduct = Math.asin(Math.max(0.12, Math.min(0.96, thumbNeeded / thumbReach))) + 0.26;
-
-      // Angle thumb slightly downward (-Y) toward the center of the turning slice to naturally oppose the fingers
-      th.cmc.rotation.set(0.18, this.thumbSign * (cmcAbduct + (isIdle ? -0.12 + thumbIdleWave : 0)), 0);
-      th.mcp.rotation.set(0.06, -this.thumbSign * (0.34 + (1 - openness) * 0.22 + (isIdle ? 0.14 : 0)), 0);
-      th.ip.rotation.set(0, -this.thumbSign * (0.28 + (1 - openness) * 0.18 + (isIdle ? 0.1 : 0)), 0);
+      this.applyFiveFingerPose(
+        this.skelHandRoot,
+        this.skelPalmGroup,
+        this.skelFingers,
+        this.skelThumb,
+        pose,
+        jaw,
+      );
     }
   }
 
@@ -1218,39 +1887,68 @@ export class DualRobotHandsRig {
         metalness: 0.04,
       }),
       skin: new THREE.MeshPhysicalMaterial({
-        color: 0xe2ae8c,
-        roughness: 0.58,
+        color: 0xf0b892,
+        roughness: 0.56,
         metalness: 0.0,
-        sheen: 0.38,
-        sheenRoughness: 0.62,
-        sheenColor: new THREE.Color(0xffd9bf),
-        clearcoat: 0.06,
-        clearcoatRoughness: 0.5,
+        sheen: 0.42,
+        sheenRoughness: 0.58,
+        sheenColor: new THREE.Color(0xffe1c8),
+        clearcoat: 0.08,
+        clearcoatRoughness: 0.48,
       }),
       skinShadow: new THREE.MeshPhysicalMaterial({
-        color: 0xd19874,
-        roughness: 0.66,
+        color: 0xd99672,
+        roughness: 0.64,
         metalness: 0.0,
-        sheen: 0.25,
-        sheenRoughness: 0.7,
-        sheenColor: new THREE.Color(0xffcca8),
+        sheen: 0.28,
+        sheenRoughness: 0.68,
+        sheenColor: new THREE.Color(0xffcfa8),
       }),
       nail: new THREE.MeshPhysicalMaterial({
-        color: 0xf6ddd2,
-        roughness: 0.22,
+        color: 0xfbe5db,
+        roughness: 0.2,
         metalness: 0.0,
-        clearcoat: 0.65,
-        clearcoatRoughness: 0.18,
+        clearcoat: 0.72,
+        clearcoatRoughness: 0.16,
       }),
       sleeve: new THREE.MeshStandardMaterial({
-        color: 0x1e2433,
-        roughness: 0.86,
-        metalness: 0.05,
+        color: 0x2c3e55,
+        roughness: 0.88,
+        metalness: 0.02,
       }),
       cuffAccent: new THREE.MeshStandardMaterial({
-        color: 0x384152,
-        roughness: 0.45,
-        metalness: 0.35,
+        color: 0xd98a4c,
+        roughness: 0.78,
+        metalness: 0.04,
+      }),
+      cyborgArmor: new THREE.MeshPhysicalMaterial({
+        color: 0xdce4f0,
+        roughness: 0.22,
+        metalness: 0.68,
+        clearcoat: 0.58,
+        clearcoatRoughness: 0.16,
+      }),
+      cyborgChrome: new THREE.MeshPhysicalMaterial({
+        color: 0xe8f0fa,
+        roughness: 0.12,
+        metalness: 0.96,
+        clearcoat: 0.4,
+        clearcoatRoughness: 0.1,
+      }),
+      bone: new THREE.MeshPhysicalMaterial({
+        color: 0xebe2d0,
+        roughness: 0.54,
+        metalness: 0.02,
+        clearcoat: 0.14,
+        clearcoatRoughness: 0.42,
+        sheen: 0.22,
+        sheenRoughness: 0.65,
+        sheenColor: new THREE.Color(0xfff6e4),
+      }),
+      boneDark: new THREE.MeshStandardMaterial({
+        color: 0xb2a48a,
+        roughness: 0.74,
+        metalness: 0.02,
       }),
     };
 
@@ -1372,10 +2070,12 @@ export class DualRobotHandsRig {
    * Smoothly glide arms back to graceful breathing idle stance when no move is active.
    */
   updateIdle(nowMs: number, dtMs: number, retractExtra = false): void {
-    const breathY = Math.sin(nowMs * 0.0022) * 0.05;
+    const breathPhase = nowMs * 0.0022;
+    const breathY = Math.sin(breathPhase) * 0.05;
     const alpha = Math.min(1, dtMs * 0.008);
 
     for (const arm of [this.left, this.right]) {
+      arm.setBreathPhase(breathPhase);
       const target = this.tmpPoseA;
       target.wristPos.copy(arm.idlePose.wristPos);
       if (retractExtra) {
@@ -1404,5 +2104,14 @@ export class DualRobotHandsRig {
     this.sharedMats.titanium.dispose();
     this.sharedMats.darkMetal.dispose();
     this.sharedMats.rubber.dispose();
+    this.sharedMats.skin.dispose();
+    this.sharedMats.skinShadow.dispose();
+    this.sharedMats.nail.dispose();
+    this.sharedMats.sleeve.dispose();
+    this.sharedMats.cuffAccent.dispose();
+    this.sharedMats.cyborgArmor.dispose();
+    this.sharedMats.cyborgChrome.dispose();
+    this.sharedMats.bone.dispose();
+    this.sharedMats.boneDark.dispose();
   }
 }

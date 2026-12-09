@@ -2,6 +2,19 @@ import * as THREE from 'three';
 import { CubeStyle } from './types';
 import { PCubesEngine, PCubesPartState } from './pcubesEngine';
 
+export interface InstancedPCubesController {
+  syncAll: (engine: PCubesEngine) => void;
+  applyLiveRotation: (engine: PCubesEngine, partIndices: number[], rotMat: THREE.Matrix4) => void;
+}
+
+const instancedPCubesRegistry = new WeakMap<Map<number, THREE.Group>, InstancedPCubesController>();
+
+export function getInstancedPCubesController(
+  partGroups: Map<number, THREE.Group>,
+): InstancedPCubesController | undefined {
+  return instancedPCubesRegistry.get(partGroups);
+}
+
 export interface BuiltPCubesScene {
   root: THREE.Group;
   partGroups: Map<number, THREE.Group>;
@@ -360,6 +373,215 @@ export function buildPCubesVisuals(
     }
     return mat;
   };
+
+  // ============================================================================
+  // FAST GPU-INSTANCED PATH FOR LARGE UNIFORM-BOX CUBOIDS (> 200 parts, up to 32×32×32!)
+  // ============================================================================
+  if (engine.parts.length > 200) {
+    let uniformBoxes = true;
+    let refDx = 0;
+    let refDy = 0;
+    let refDz = 0;
+    const partCenters: THREE.Vector3[] = new Array(engine.parts.length);
+
+    for (let i = 0; i < engine.parts.length; i++) {
+      const p = engine.parts[i];
+      if (p.solvedVertices.length !== 8 || p.faces.length !== 6) {
+        uniformBoxes = false;
+        break;
+      }
+      let minX = Infinity, maxX = -Infinity;
+      let minY = Infinity, maxY = -Infinity;
+      let minZ = Infinity, maxZ = -Infinity;
+      for (let v = 0; v < 8; v++) {
+        const pt = p.solvedVertices[v];
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+        if (pt.z < minZ) minZ = pt.z;
+        if (pt.z > maxZ) maxZ = pt.z;
+      }
+      const dx = maxX - minX;
+      const dy = maxY - minY;
+      const dz = maxZ - minZ;
+      if (i === 0) {
+        refDx = dx;
+        refDy = dy;
+        refDz = dz;
+        if (dx < 1e-4 || dy < 1e-4 || dz < 1e-4) {
+          uniformBoxes = false;
+          break;
+        }
+      } else if (
+        Math.abs(dx - refDx) > 2e-3 ||
+        Math.abs(dy - refDy) > 2e-3 ||
+        Math.abs(dz - refDz) > 2e-3
+      ) {
+        uniformBoxes = false;
+        break;
+      }
+      partCenters[i] = new THREE.Vector3(
+        (minX + maxX) * 0.5,
+        (minY + maxY) * 0.5,
+        (minZ + maxZ) * 0.5,
+      );
+    }
+
+    if (uniformBoxes) {
+      const shrink = 0.945;
+      const bodyGeo = new THREE.BoxGeometry(refDx * shrink, refDy * shrink, refDz * shrink);
+      const stickerGeo = new THREE.PlaneGeometry(1, 1);
+      geometriesToDispose.push(bodyGeo, stickerGeo);
+
+      const partCount = engine.parts.length;
+      const bodyInst = new THREE.InstancedMesh(bodyGeo, plasticMat, partCount);
+      bodyInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      bodyInst.frustumCulled = false;
+      bodyInst.userData.isInstancedPartBody = true;
+      root.add(bodyInst);
+
+      const colorCounts = new Map<string, number>();
+      for (let i = 0; i < partCount; i++) {
+        for (const f of engine.parts[i].faces) {
+          if (f.color && f.indices.length >= 3) {
+            colorCounts.set(f.color, (colorCounts.get(f.color) ?? 0) + 1);
+          }
+        }
+      }
+
+      const stickerInsts = new Map<string, THREE.InstancedMesh>();
+      const colorCursors = new Map<string, number>();
+      for (const [hex, count] of colorCounts.entries()) {
+        const inst = new THREE.InstancedMesh(stickerGeo, getColorMat(hex), count);
+        inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        inst.frustumCulled = false;
+        inst.raycast = () => {}; // Raycast bodyInst directly for O(1) partIdx = instanceId
+        root.add(inst);
+        stickerInsts.set(hex, inst);
+        colorCursors.set(hex, 0);
+      }
+
+      interface InstStickerRef {
+        hex: string;
+        instanceIndex: number;
+        localMat: THREE.Matrix4;
+      }
+
+      const partBaseMats: THREE.Matrix4[] = new Array(partCount);
+      const partStickerRefs: InstStickerRef[][] = new Array(partCount);
+      const stickerScale = style === 'stickerless' ? 0.92 : 0.82;
+      const liftEps = Math.max(0.0005, Math.min(refDx, refDy, refDz) * 0.015);
+      const tmpScale = new THREE.Vector3();
+
+      for (let i = 0; i < partCount; i++) {
+        const p = engine.parts[i];
+        const ctr = partCenters[i];
+        partBaseMats[i] = new THREE.Matrix4().makeTranslation(ctr.x, ctr.y, ctr.z);
+
+        const refs: InstStickerRef[] = [];
+        for (const f of p.faces) {
+          if (!f.color || f.indices.length < 3) continue;
+          const n = f.localNormal;
+          const absX = Math.abs(n.x);
+          const absY = Math.abs(n.y);
+          let u: THREE.Vector3;
+          let v: THREE.Vector3;
+          let w: number;
+          let h: number;
+          let halfAlongN: number;
+
+          if (absX > 0.5) {
+            u = new THREE.Vector3(0, 0, n.x > 0 ? -1 : 1);
+            v = new THREE.Vector3(0, 1, 0);
+            w = refDz * shrink * stickerScale;
+            h = refDy * shrink * stickerScale;
+            halfAlongN = refDx * shrink * 0.5 + liftEps;
+          } else if (absY > 0.5) {
+            u = new THREE.Vector3(1, 0, 0);
+            v = new THREE.Vector3(0, 0, n.y > 0 ? -1 : 1);
+            w = refDx * shrink * stickerScale;
+            h = refDz * shrink * stickerScale;
+            halfAlongN = refDy * shrink * 0.5 + liftEps;
+          } else {
+            u = new THREE.Vector3(n.z > 0 ? 1 : -1, 0, 0);
+            v = new THREE.Vector3(0, 1, 0);
+            w = refDx * shrink * stickerScale;
+            h = refDy * shrink * stickerScale;
+            halfAlongN = refDz * shrink * 0.5 + liftEps;
+          }
+
+          const localMat = new THREE.Matrix4().makeBasis(u, v, n);
+          tmpScale.set(w, h, 1);
+          localMat.scale(tmpScale);
+          localMat.setPosition(
+            ctr.x + n.x * halfAlongN,
+            ctr.y + n.y * halfAlongN,
+            ctr.z + n.z * halfAlongN,
+          );
+
+          const cursor = colorCursors.get(f.color) ?? 0;
+          colorCursors.set(f.color, cursor + 1);
+          refs.push({ hex: f.color, instanceIndex: cursor, localMat });
+        }
+        partStickerRefs[i] = refs;
+      }
+
+      const tmpWorld = new THREE.Matrix4();
+      const tmpBody = new THREE.Matrix4();
+      const tmpSticker = new THREE.Matrix4();
+
+      const updatePart = (idx: number, worldMat: THREE.Matrix4) => {
+        tmpBody.multiplyMatrices(worldMat, partBaseMats[idx]);
+        bodyInst.setMatrixAt(idx, tmpBody);
+        const refs = partStickerRefs[idx];
+        for (let j = 0; j < refs.length; j++) {
+          const r = refs[j];
+          tmpSticker.multiplyMatrices(worldMat, r.localMat);
+          stickerInsts.get(r.hex)!.setMatrixAt(r.instanceIndex, tmpSticker);
+        }
+      };
+
+      const markDirty = () => {
+        bodyInst.instanceMatrix.needsUpdate = true;
+        for (const inst of stickerInsts.values()) {
+          inst.instanceMatrix.needsUpdate = true;
+        }
+      };
+
+      const controller: InstancedPCubesController = {
+        syncAll: (eng: PCubesEngine) => {
+          for (let i = 0; i < eng.parts.length; i++) {
+            updatePart(i, eng.parts[i].worldMatrix);
+          }
+          markDirty();
+        },
+        applyLiveRotation: (eng: PCubesEngine, partIndices: number[], rotMat: THREE.Matrix4) => {
+          for (let k = 0; k < partIndices.length; k++) {
+            const idx = partIndices[k];
+            const p = eng.parts[idx];
+            if (!p) continue;
+            tmpWorld.multiplyMatrices(rotMat, p.worldMatrix);
+            updatePart(idx, tmpWorld);
+          }
+          markDirty();
+        },
+      };
+
+      instancedPCubesRegistry.set(partGroups, controller);
+      controller.syncAll(engine);
+
+      return {
+        root,
+        partGroups,
+        dispose: () => {
+          instancedPCubesRegistry.delete(partGroups);
+          geometriesToDispose.forEach((g) => g.dispose());
+          materialsToDispose.forEach((m) => m.dispose());
+        },
+      };
+    }
+  }
 
   // Adaptive detail: fast raised polygon stickers for preview cards or high-part puzzles (>160 parts)
   const fastMode = Boolean(opts?.isPreview) || engine.parts.length > 160;

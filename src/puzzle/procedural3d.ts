@@ -5,13 +5,13 @@ import {
   PCubesRawPuzzle,
 } from './pcubesEngine';
 
-type V3 = [number, number, number];
-interface ColoredFace {
+export type V3 = [number, number, number];
+export interface ColoredFace {
   verts: V3[];
   color: string | null;
 }
 
-interface CutPlane {
+export interface CutPlane {
   nx: number;
   ny: number;
   nz: number;
@@ -21,7 +21,7 @@ interface CutPlane {
 const INF = 1000;
 const EPS = 1e-6;
 
-const PALETTE_12 = [
+export const PALETTE_12 = [
   '#f4f6f8', // White
   '#ffd500', // Yellow
   '#009b48', // Green
@@ -36,11 +36,11 @@ const PALETTE_12 = [
   '#64748b', // Slate
 ];
 
-function dot3(a: V3, b: V3): number {
+export function dot3(a: V3, b: V3): number {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-function norm3(v: V3): V3 {
+export function norm3(v: V3): V3 {
   const l = Math.hypot(v[0], v[1], v[2]) || 1;
   return [v[0] / l, v[1] / l, v[2] / l];
 }
@@ -49,7 +49,7 @@ function norm3(v: V3): V3 {
  * Clip a colored convex polyhedron by half-space n·p <= d (keepSide = -1)
  * or n·p >= d (keepSide = +1). Returns null if empty/degenerate.
  */
-function clipColoredPoly(
+export function clipColoredPoly(
   faces: ColoredFace[],
   plane: CutPlane,
   keepSide: -1 | 1,
@@ -158,7 +158,7 @@ function clipColoredPoly(
  * Create a colored base convex polyhedron by intersecting half-spaces n_i · p <= d_i
  * starting from a large bounding box.
  */
-function buildPolyhedronFromHalfSpaces(
+export function buildPolyhedronFromHalfSpaces(
   planes: { normal: V3; dist: number; color: string }[],
 ): ColoredFace[] {
   const M = 4.0;
@@ -341,36 +341,119 @@ export const DEFAULT_PROCEDURAL_PARAMS: ProceduralParams = {
 export function generateProcedural3DPuzzle(params: ProceduralParams): PCubesRawPuzzle {
   switch (params.kind) {
     case 'cuboid': {
-      const a = Math.max(1, Math.min(6, Math.round(params.cuboidA)));
-      const b = Math.max(1, Math.min(6, Math.round(params.cuboidB)));
-      const c = Math.max(1, Math.min(6, Math.round(params.cuboidC)));
+      const a = Math.max(1, Math.min(32, Math.round(params.cuboidA)));
+      const b = Math.max(1, Math.min(32, Math.round(params.cuboidB)));
+      const c = Math.max(1, Math.min(32, Math.round(params.cuboidC)));
       const maxDim = Math.max(a, b, c);
       const hx = a / maxDim;
       const hy = b / maxDim;
       const hz = c / maxDim;
 
-      const base = buildPolyhedronFromHalfSpaces([
-        { normal: [1, 0, 0], dist: hx, color: PALETTE_12[4] },
-        { normal: [-1, 0, 0], dist: hx, color: PALETTE_12[5] },
-        { normal: [0, 1, 0], dist: hy, color: PALETTE_12[0] },
-        { normal: [0, -1, 0], dist: hy, color: PALETTE_12[1] },
-        { normal: [0, 0, 1], dist: hz, color: PALETTE_12[2] },
-        { normal: [0, 0, -1], dist: hz, color: PALETTE_12[3] },
-      ]);
-
       const xStep = params.cuboidShapeshift || b === c ? Math.PI / 2 : Math.PI;
       const yStep = params.cuboidShapeshift || a === c ? Math.PI / 2 : Math.PI;
       const zStep = params.cuboidShapeshift || a === b ? Math.PI / 2 : Math.PI;
 
-      const axes = [];
-      if (a > 1) axes.push({ norm: [1, 0, 0] as V3, distances: linspaceCuts(-hx, hx, a), stepAngle: xStep });
-      if (b > 1) axes.push({ norm: [0, 1, 0] as V3, distances: linspaceCuts(-hy, hy, b), stepAngle: yStep });
-      if (c > 1) axes.push({ norm: [0, 0, 1] as V3, distances: linspaceCuts(-hz, hz, c), stepAngle: zStep });
+      const axisSpecs: { norm: V3; distances: number[]; stepAngle: number }[] = [];
+      if (a > 1) axisSpecs.push({ norm: [1, 0, 0], distances: linspaceCuts(-hx, hx, a), stepAngle: xStep });
+      if (b > 1) axisSpecs.push({ norm: [0, 1, 0], distances: linspaceCuts(-hy, hy, b), stepAngle: yStep });
+      if (c > 1) axisSpecs.push({ norm: [0, 0, 1], distances: linspaceCuts(-hz, hz, c), stepAngle: zStep });
 
-      return splitByAxesAndExport(base, axes, {
-        name: `${a}×${b}×${c} ${params.cuboidShapeshift ? 'Shapeshift ' : ''}Cuboid`,
-        category: 'Cuboid Generator',
+      // Direct O(AB + BC + CA) outer-shell cuboid builder (instant even at 32×32×32!)
+      const dx = (2 * hx) / a;
+      const dy = (2 * hy) / b;
+      const dz = (2 * hz) / c;
+      const rawParts: PCubesRawPart[] = [];
+      let id = 0;
+
+      for (let ix = 0; ix < a; ix++) {
+        const isMinX = ix === 0;
+        const isMaxX = ix === a - 1;
+        const x0 = -hx + ix * dx;
+        const x1 = x0 + dx;
+        for (let iy = 0; iy < b; iy++) {
+          const isMinY = iy === 0;
+          const isMaxY = iy === b - 1;
+          const y0 = -hy + iy * dy;
+          const y1 = y0 + dy;
+          for (let iz = 0; iz < c; iz++) {
+            const isMinZ = iz === 0;
+            const isMaxZ = iz === c - 1;
+            if (!isMinX && !isMaxX && !isMinY && !isMaxY && !isMinZ && !isMaxZ) {
+              continue;
+            }
+            const z0 = -hz + iz * dz;
+            const z1 = z0 + dz;
+            rawParts.push({
+              id: id++,
+              v: [
+                x0, y0, z0,
+                x1, y0, z0,
+                x1, y1, z0,
+                x0, y1, z0,
+                x0, y0, z1,
+                x1, y0, z1,
+                x1, y1, z1,
+                x0, y1, z1,
+              ],
+              f: [
+                { i: [1, 2, 6, 5], c: isMaxX ? PALETTE_12[4] : '' },
+                { i: [0, 4, 7, 3], c: isMinX ? PALETTE_12[5] : '' },
+                { i: [3, 7, 6, 2], c: isMaxY ? PALETTE_12[0] : '' },
+                { i: [0, 1, 5, 4], c: isMinY ? PALETTE_12[1] : '' },
+                { i: [4, 5, 6, 7], c: isMaxZ ? PALETTE_12[2] : '' },
+                { i: [0, 3, 2, 1], c: isMinZ ? PALETTE_12[3] : '' },
+              ],
+            });
+          }
+        }
+      }
+
+      const INF = 1e6;
+      const rawAxes: PCubesRawAxis[] = axisSpecs.map((ax) => {
+        const n = norm3(ax.norm);
+        const dists = [...ax.distances].sort((p, q) => p - q);
+        const angles: number[] = [];
+        const steps = Math.max(2, Math.round((Math.PI * 2) / ax.stepAngle));
+        for (let k = 1; k < steps; k++) {
+          angles.push((k * Math.PI * 2) / steps);
+        }
+        const layers = [];
+        for (let i = 0; i <= dists.length; i++) {
+          layers.push({
+            from: i === 0 ? -INF : dists[i - 1],
+            to: i === dists.length ? INF : dists[i],
+            fixed: false,
+            angle: 0,
+            minAngle: -1e6,
+            maxAngle: 1e6,
+            angles,
+          });
+        }
+        return {
+          base: [0, 0, 0],
+          norm: n,
+          enabled: true,
+          turnAxesWithLayer: -1,
+          turnAxesWithPartNo: -1,
+          connected: [],
+          layers,
+        };
       });
+
+      const title =
+        a === b && b === c
+          ? `${a}×${b}×${c} Cube`
+          : `${a}×${b}×${c} ${params.cuboidShapeshift ? 'Shapeshift ' : ''}Cuboid`;
+
+      return {
+        ok: true,
+        name: title,
+        menu: `3D Lab\\Cuboid Generator\\${title}`,
+        inventor: 'Cubix 3D Lab',
+        checkSolvedProc: 0,
+        axes: rawAxes,
+        parts: rawParts,
+      };
     }
 
     case 'prism': {

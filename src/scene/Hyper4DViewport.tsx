@@ -9,7 +9,11 @@ import {
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { Eye, Layers, Move3d, RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react';
-import { Hyper4DConfig } from '../puzzle/types';
+import { HandsStyle, Hyper4DConfig } from '../puzzle/types';
+import {
+  computeScrambleMoveDurationMs,
+  SCRAMBLE_SOUND_MIN_INTERVAL_MS,
+} from '../puzzle/scrambleTiming';
 import {
   Hyper4DEngine,
   Hyper4DMove,
@@ -57,6 +61,7 @@ export interface Hyper4DControllerRef {
 interface Hyper4DViewportProps {
   config: Hyper4DConfig;
   robotHands: boolean;
+  handsStyle?: HandsStyle;
   robotSpeed: number;
   onMoveCommitted: (move: Hyper4DMove, solved: boolean, recordHistory: boolean) => void;
   onScrambleStarted: () => void;
@@ -119,6 +124,7 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
     {
       config,
       robotHands,
+      handsStyle = 'robot',
       robotSpeed,
       onMoveCommitted,
       onScrambleStarted,
@@ -177,9 +183,17 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
     projDistRef.current = projDist;
 
     const robotHandsRef = useRef(robotHands);
+    const handsStyleRef = useRef<HandsStyle>(handsStyle);
     const robotSpeedRef = useRef(robotSpeed);
     robotHandsRef.current = robotHands;
+    handsStyleRef.current = handsStyle;
     robotSpeedRef.current = robotSpeed;
+
+    useEffect(() => {
+      if (robotRigRef.current) {
+        robotRigRef.current.setStyle(handsStyle);
+      }
+    }, [handsStyle]);
 
     const callbacksRef = useRef({
       onMoveCommitted,
@@ -353,7 +367,6 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
       if (!container) return;
 
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(0x0b0e17);
 
       const camera = new THREE.PerspectiveCamera(
         38,
@@ -366,8 +379,10 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
 
       const renderer = new THREE.WebGLRenderer({
         antialias: true,
+        alpha: true,
         powerPreference: 'high-performance',
       });
+      renderer.setClearColor(0x000000, 0);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       renderer.setSize(container.clientWidth, container.clientHeight);
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -404,8 +419,8 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
       puzzleRoot.add(visuals.group);
       dirtyVisualsRef.current = true;
 
-      // Dual Robot Arms
-      const robotRig = new DualRobotHandsRig();
+      // Dual Robot / Human Hands Rig
+      const robotRig = new DualRobotHandsRig(handsStyleRef.current);
       robotRig.root.visible = robotHandsRef.current;
       puzzleRoot.add(robotRig.root);
       robotRigRef.current = robotRig;
@@ -648,6 +663,7 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
 
       let rafId = 0;
       let lastTime = performance.now();
+      let lastScrambleSoundMs = 0;
 
       const animate = (now: number) => {
         rafId = requestAnimationFrame(animate);
@@ -672,13 +688,17 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
           }
         }
 
-        // 2. Pop next queued 4D move if idle
-        if (!activeAnimRef.current && animQueueRef.current.length > 0) {
-          if (isAutoSolvingRef.current && isAutoSolvePausedRef.current) {
-            // Stay paused cleanly
-          } else {
+        // 2 & 3. Pop and advance active 4D animation (with carry-over for constant-time long scrambles!)
+        let activeTwist: { stickerIds: Set<number>; rotMat: Mat4 } | null = null;
+        let remainingDt = dtMs;
+        let stepSafety = 0;
+
+        while (stepSafety++ < 8) {
+          if (!activeAnimRef.current && animQueueRef.current.length > 0) {
+            if (isAutoSolvingRef.current && isAutoSolvePausedRef.current) {
+              break;
+            }
             const next = animQueueRef.current.shift()!;
-            // Refresh stickerIds right when the move starts (since prior moves changed positions!)
             next.stickerIds = engine.getLayerStickerIds(next.move.axisIdx, next.move.layerIdx);
             if (next.useRobot) {
               robotRigRef.current?.snapshotStartPoses();
@@ -701,20 +721,15 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
               });
             }
           }
-        }
 
-        // 3. Advance active 4D animation
-        let activeTwist: { stickerIds: Set<number>; rotMat: Mat4 } | null = null;
-        const active = activeAnimRef.current;
+          const active = activeAnimRef.current;
+          if (!active) break;
 
-        if (active) {
           const speedMult =
-            active.isAutoSolve || (active.isScramble && active.useRobot)
-              ? robotSpeedRef.current
-              : 1;
+            active.isAutoSolve || active.isScramble ? robotSpeedRef.current : 1;
           const paused = active.isAutoSolve && isAutoSolvePausedRef.current;
           if (!paused) {
-            active.elapsedMs += dtMs * speedMult;
+            active.elapsedMs += remainingDt * speedMult;
           }
 
           const rawT = Math.min(1, active.elapsedMs / Math.max(1, active.durationMs));
@@ -729,7 +744,13 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
             } else if (rawT < 0.78) {
               if (!active.turnSoundPlayed) {
                 active.turnSoundPlayed = true;
-                if (!active.silent) soundEngine.playTurn(active.choreo.isHalfStep);
+                if (
+                  !active.silent &&
+                  (!active.isScramble || now - lastScrambleSoundMs >= SCRAMBLE_SOUND_MIN_INTERVAL_MS)
+                ) {
+                  if (active.isScramble) lastScrambleSoundMs = now;
+                  soundEngine.playTurn(active.choreo.isHalfStep);
+                }
               }
               const turnT = (rawT - 0.4) / 0.38;
               angle = active.startAngle + (active.targetAngle - active.startAngle) * easeInOutQuad(turnT);
@@ -743,7 +764,13 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
             currentAngle = active.startAngle + (active.targetAngle - active.startAngle) * eased;
             if (!active.turnSoundPlayed && rawT > 0.08) {
               active.turnSoundPlayed = true;
-              if (!active.silent) soundEngine.playTurn(false);
+              if (
+                !active.silent &&
+                (!active.isScramble || now - lastScrambleSoundMs >= SCRAMBLE_SOUND_MIN_INTERVAL_MS)
+              ) {
+                if (active.isScramble) lastScrambleSoundMs = now;
+                soundEngine.playTurn(false);
+              }
             }
           }
 
@@ -754,6 +781,8 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
           dirtyVisualsRef.current = true;
 
           if (rawT >= 1) {
+            const overflowRealMs = Math.max(0, (active.elapsedMs - active.durationMs) / Math.max(0.25, speedMult));
+            const wasScramble = Boolean(active.isScramble);
             activeAnimRef.current = null;
             activeTwist = null;
 
@@ -783,7 +812,17 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
               callbacksRef.current.onRobotSolveProgress?.(null);
             }
             dirtyVisualsRef.current = true;
+
+            if (wasScramble && overflowRealMs > 0.5 && animQueueRef.current[0]?.isScramble) {
+              remainingDt = overflowRealMs;
+              continue;
+            }
           }
+          break;
+        }
+
+        if (activeTwist) {
+          // handled above
         } else if (
           dragStateRef.current?.mode === 'sticker-twist' &&
           dragStateRef.current.resolved &&
@@ -863,6 +902,8 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
 
           const useRobot = robotHandsRef.current;
           const total = moves.length;
+          // Duration is at 1x speed since the 4D loop multiplies elapsedMs by robotSpeedRef.current
+          const perMoveMs = computeScrambleMoveDurationMs(total, 1, { hasHands: useRobot });
           moves.forEach((m, idx) => {
             animQueueRef.current.push({
               move: m,
@@ -870,7 +911,7 @@ export const Hyper4DViewport = forwardRef<Hyper4DControllerRef, Hyper4DViewportP
               startAngle: 0,
               targetAngle: m.angle,
               elapsedMs: 0,
-              durationMs: useRobot ? 265 : 105,
+              durationMs: perMoveMs,
               recordHistory: true,
               silent: false,
               isScramble: true,

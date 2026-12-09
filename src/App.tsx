@@ -2,11 +2,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  Check,
   ChevronDown,
+  Cpu,
   Dices,
+  EyeOff,
   FastForward,
   Grid3X3,
+  Hand,
   HelpCircle,
+  Info,
   Layers,
   Loader2,
   Pause,
@@ -14,6 +19,7 @@ import {
   Redo2,
   RotateCcw,
   Shuffle,
+  Skull,
   SlidersHorizontal,
   Square,
   Trophy,
@@ -31,12 +37,15 @@ import {
   fetchPCubesCatalog,
   fetchPCubesPuzzle,
 } from './components/PuzzleBrowser';
+import { AboutModal } from './components/AboutModal';
 import {
   CubeStyle,
+  HandsStyle,
   Hyper4DConfig,
   MagicTilePresetId,
   PuzzleMode,
   PuzzleMove,
+  UITheme,
 } from './puzzle/types';
 import { MixupStatus } from './puzzle/mixupEngine';
 import {
@@ -57,6 +66,117 @@ function formatTime(ms: number): string {
     return `${mins}:${secs.toString().padStart(2, '0')}.${tenths}`;
   }
   return `${secs.toString().padStart(2, '0')}.${tenths}`;
+}
+
+const HANDS_OPTIONS: Array<{
+  id: HandsStyle;
+  label: string;
+  shortLabel: string;
+  desc: string;
+  activeClass: string;
+  accentColor: string;
+}> = [
+  {
+    id: 'robot',
+    label: 'Robot Claw',
+    shortLabel: 'Robot',
+    desc: 'Industrial 2-jaw gripper',
+    activeClass: 'robot-active',
+    accentColor: '#38bdf8',
+  },
+  {
+    id: 'human',
+    label: 'Human Hands',
+    shortLabel: 'Human',
+    desc: '5-finger sculpted hand',
+    activeClass: 'human-active',
+    accentColor: '#f4b690',
+  },
+  {
+    id: 'cyborg',
+    label: 'Android Hands',
+    shortLabel: 'Android',
+    desc: '5-finger humanoid robot',
+    activeClass: 'cyborg-active',
+    accentColor: '#a5b4fc',
+  },
+  {
+    id: 'skeleton',
+    label: 'Skeleton Hands',
+    shortLabel: 'Skeleton',
+    desc: '5-finger anatomical bone',
+    activeClass: 'skeleton-active',
+    accentColor: '#ebe2d0',
+  },
+];
+
+function renderHandsIcon(style: HandsStyle, size = 15, color?: string) {
+  switch (style) {
+    case 'human':
+      return <Hand size={size} color={color} />;
+    case 'cyborg':
+      return <Cpu size={size} color={color} />;
+    case 'skeleton':
+      return <Skull size={size} color={color} />;
+    default:
+      return <Bot size={size} color={color} />;
+  }
+}
+
+const UI_THEME_STORAGE_KEY = 'cubix-ui-theme';
+
+const UI_THEME_OPTIONS: Array<{
+  id: UITheme;
+  label: string;
+  shortLabel: string;
+  desc: string;
+  swatches: [string, string, string];
+}> = [
+  {
+    id: 'atelier',
+    label: 'Swiss Atelier',
+    shortLabel: 'Atelier',
+    desc: 'Warm paper, crisp ink & signal orange',
+    swatches: ['#f3efe7', '#191815', '#d6451b'],
+  },
+  {
+    id: 'hardware',
+    label: 'Field Hardware',
+    shortLabel: 'Hardware',
+    desc: 'Matte putty alloy & tactile keycaps',
+    swatches: ['#dcdad3', '#232322', '#ff4800'],
+  },
+  {
+    id: 'blueprint',
+    label: 'Drafting Blueprint',
+    shortLabel: 'Blueprint',
+    desc: 'Prussian drafting grid & chalk rules',
+    swatches: ['#0f243d', '#edf4ff', '#f0b44c'],
+  },
+  {
+    id: 'carbon',
+    label: 'Matte Carbon',
+    shortLabel: 'Carbon',
+    desc: 'Monochrome obsidian & brushed brass',
+    swatches: ['#141416', '#f2f2f0', '#d4a24c'],
+  },
+];
+
+function readInitialTheme(): UITheme {
+  try {
+    const saved = window.localStorage.getItem(UI_THEME_STORAGE_KEY);
+    if (
+      saved === 'atelier' ||
+      saved === 'hardware' ||
+      saved === 'blueprint' ||
+      saved === 'carbon'
+    ) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'atelier';
 }
 
 export function App() {
@@ -80,7 +200,13 @@ export function App() {
   const [isLoadingRandom, setIsLoadingRandom] = useState<boolean>(false);
 
   const [style, setStyle] = useState<CubeStyle>('classic');
+  const [uiTheme, setUiTheme] = useState<UITheme>(readInitialTheme);
+  const [showThemeMenu, setShowThemeMenu] = useState<boolean>(false);
+  const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const [robotHands, setRobotHands] = useState<boolean>(true);
+  const [handsStyle, setHandsStyle] = useState<HandsStyle>('robot');
+  const [showHandsMenu, setShowHandsMenu] = useState<boolean>(false);
+  const handsMenuRef = useRef<HTMLDivElement | null>(null);
   const [robotSpeed, setRobotSpeed] = useState<number>(1);
   const [robotSolve, setRobotSolve] = useState<{
     current: number;
@@ -96,6 +222,7 @@ export function App() {
   const [baguaHalfStepKeys, setBaguaHalfStepKeys] = useState<boolean>(true);
   const [showPad, setShowPad] = useState<boolean>(false);
   const [showHelp, setShowHelp] = useState<boolean>(false);
+  const [showAbout, setShowAbout] = useState<boolean>(false);
 
   const [history, setHistory] = useState<PuzzleMove[]>([]);
   const [redoStack, setRedoStack] = useState<PuzzleMove[]>([]);
@@ -182,7 +309,7 @@ export function App() {
 
   const selectNxN = useCallback(
     (n: number) => {
-      const clamped = Math.max(2, Math.min(10, n));
+      const clamped = Math.max(2, Math.min(32, n));
       setMode('nxn');
       setSize(clamped);
       resetSessionStats();
@@ -560,12 +687,19 @@ export function App() {
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      if (showAbout) {
+        if (e.key === 'Escape') setShowAbout(false);
         return;
       }
 
       if (showBrowser) {
-        if (e.key === 'Escape') setShowBrowser(false);
+        if (e.key === 'Escape' && !(e.target instanceof HTMLTextAreaElement)) {
+          setShowBrowser(false);
+        }
+        return;
+      }
+
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
 
@@ -649,7 +783,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [baguaHalfStepKeys, handleRedo, handleUndo, isScrambling, mode, robotSolve, showBrowser]);
+  }, [baguaHalfStepKeys, handleRedo, handleUndo, isScrambling, mode, robotSolve, showAbout, showBrowser]);
 
   const triggerFace = (
     face: 'R' | 'L' | 'U' | 'D' | 'F' | 'B' | 'M' | 'E' | 'S',
@@ -722,8 +856,58 @@ export function App() {
           ? pcubesRedo.length > 0
           : redoStack.length > 0;
 
+  const activeHandsOption =
+    HANDS_OPTIONS.find((opt) => opt.id === handsStyle) ?? HANDS_OPTIONS[0];
+  const activeThemeOption =
+    UI_THEME_OPTIONS.find((opt) => opt.id === uiTheme) ?? UI_THEME_OPTIONS[0];
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = uiTheme;
+    try {
+      window.localStorage.setItem(UI_THEME_STORAGE_KEY, uiTheme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [uiTheme]);
+
+  useEffect(() => {
+    if (!showHandsMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (handsMenuRef.current && !handsMenuRef.current.contains(e.target as Node)) {
+        setShowHandsMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowHandsMenu(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showHandsMenu]);
+
+  useEffect(() => {
+    if (!showThemeMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setShowThemeMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowThemeMenu(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showThemeMenu]);
+
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-theme={uiTheme}>
       {/* Full-Bleed 3D / 4D / Hyperbolic Studio Viewport */}
       {mode === 'magictile' ? (
         <MagicTileViewport
@@ -742,6 +926,7 @@ export function App() {
           ref={hyper4dRef}
           config={hyper4DConfig}
           robotHands={robotHands}
+          handsStyle={handsStyle}
           robotSpeed={robotSpeed}
           onMoveCommitted={handleHyper4DMoveCommitted}
           onScrambleStarted={() => setIsScrambling(true)}
@@ -756,6 +941,7 @@ export function App() {
           rawPuzzle={activePCube.raw}
           style={style}
           robotHands={robotHands}
+          handsStyle={handsStyle}
           robotSpeed={robotSpeed}
           onMoveCommitted={handlePCubesMoveCommitted}
           onScrambleStarted={() => setIsScrambling(true)}
@@ -771,6 +957,7 @@ export function App() {
           size={size}
           style={style}
           robotHands={robotHands}
+          handsStyle={handsStyle}
           robotSpeed={robotSpeed}
           onMoveCommitted={handleMoveCommitted}
           onScramblePhaseChange={setScramblePhase}
@@ -850,22 +1037,144 @@ export function App() {
 
       {/* Minimal Top-Right Corner: Quiet Utility Icon Strip */}
       <div className="corner-hud-right">
-        <button
-          type="button"
-          className={`ghost-icon-btn ${robotHands ? 'robot-active' : ''}`}
-          onClick={() => setRobotHands((v) => !v)}
-          title="Toggle dual articulated robot hands"
-        >
-          <Bot size={16} />
-          <span>Robot</span>
-        </button>
+        <div className="hands-picker-wrap" ref={themeMenuRef}>
+          <button
+            type="button"
+            className={`ghost-icon-btn theme-trigger-btn ${showThemeMenu ? 'is-on' : ''}`}
+            onClick={() => {
+              setShowHandsMenu(false);
+              setShowThemeMenu((v) => !v);
+            }}
+            aria-haspopup="menu"
+            aria-expanded={showThemeMenu}
+            title="Switch UI visual style (Swiss Atelier, Field Hardware, Drafting Blueprint, Matte Carbon)"
+          >
+            <span className="theme-swatch-dots" aria-hidden="true">
+              <span style={{ background: activeThemeOption.swatches[0] }} />
+              <span style={{ background: activeThemeOption.swatches[2] }} />
+            </span>
+            <span>{activeThemeOption.shortLabel}</span>
+            <ChevronDown
+              size={13}
+              className={`hands-trigger-chevron ${showThemeMenu ? 'is-open' : ''}`}
+            />
+          </button>
 
-        {robotHands && !robotSolve && (
+          {showThemeMenu && (
+            <div className="hands-menu-popover theme-menu-popover glass-pill" role="menu" aria-label="UI style selector">
+              <div className="hands-menu-heading">Interface Style</div>
+              {UI_THEME_OPTIONS.map((opt) => {
+                const isSelected = uiTheme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isSelected}
+                    className={`hands-menu-item ${isSelected ? 'is-selected' : ''}`}
+                    onClick={() => {
+                      setUiTheme(opt.id);
+                      setShowThemeMenu(false);
+                    }}
+                  >
+                    <span className="theme-swatch-chip" aria-hidden="true">
+                      <span style={{ background: opt.swatches[0] }} />
+                      <span style={{ background: opt.swatches[1] }} />
+                      <span style={{ background: opt.swatches[2] }} />
+                    </span>
+                    <span className="hands-menu-text">
+                      <span className="hands-menu-label">{opt.label}</span>
+                      <span className="hands-menu-desc">{opt.desc}</span>
+                    </span>
+                    {isSelected && <Check size={14} className="hands-menu-check" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {mode !== 'magictile' && (
+          <div className="hands-picker-wrap" ref={handsMenuRef}>
+            <button
+              type="button"
+              className={`ghost-icon-btn hands-trigger-btn ${robotHands ? activeHandsOption.activeClass : ''}`}
+              onClick={() => {
+                setShowThemeMenu(false);
+                setShowHandsMenu((v) => !v);
+              }}
+              aria-haspopup="menu"
+              aria-expanded={showHandsMenu}
+              title="Choose hand model (Robot Claw, Human, Android, Skeleton, or Off)"
+            >
+              {robotHands ? renderHandsIcon(handsStyle, 15) : <EyeOff size={15} />}
+              <span>{robotHands ? activeHandsOption.shortLabel : 'Hands Off'}</span>
+              <ChevronDown
+                size={13}
+                className={`hands-trigger-chevron ${showHandsMenu ? 'is-open' : ''}`}
+              />
+            </button>
+
+            {showHandsMenu && (
+              <div className="hands-menu-popover glass-pill" role="menu" aria-label="Hand model selector">
+                <div className="hands-menu-heading">Hand Model</div>
+                {HANDS_OPTIONS.map((opt) => {
+                  const isSelected = robotHands && handsStyle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isSelected}
+                      className={`hands-menu-item ${isSelected ? 'is-selected' : ''}`}
+                      onClick={() => {
+                        setHandsStyle(opt.id);
+                        setRobotHands(true);
+                        setShowHandsMenu(false);
+                      }}
+                    >
+                      <span className="hands-menu-icon">
+                        {renderHandsIcon(opt.id, 15)}
+                      </span>
+                      <span className="hands-menu-text">
+                        <span className="hands-menu-label">{opt.label}</span>
+                        <span className="hands-menu-desc">{opt.desc}</span>
+                      </span>
+                      {isSelected && <Check size={14} className="hands-menu-check" />}
+                    </button>
+                  );
+                })}
+                <div className="hands-menu-divider" />
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={!robotHands}
+                  className={`hands-menu-item ${!robotHands ? 'is-selected' : ''}`}
+                  onClick={() => {
+                    setRobotHands(false);
+                    setShowHandsMenu(false);
+                  }}
+                >
+                  <span className="hands-menu-icon">
+                    <EyeOff size={15} />
+                  </span>
+                  <span className="hands-menu-text">
+                    <span className="hands-menu-label">Hide Hands</span>
+                    <span className="hands-menu-desc">Clean unobstructed viewport</span>
+                  </span>
+                  {!robotHands && <Check size={14} className="hands-menu-check" />}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {(robotHands || mode === 'magictile') && !robotSolve && (
           <button
             type="button"
             className="ghost-icon-btn mono-chip"
             onClick={cycleRobotSpeed}
-            title="Cycle robot speed (0.5× / 1× / 2× / 4×)"
+            title="Cycle animation speed (0.5× / 1× / 2× / 4×)"
           >
             {robotSpeed}×
           </button>
@@ -894,11 +1203,30 @@ export function App() {
         <button
           type="button"
           className={`ghost-icon-btn ${showHelp ? 'is-on' : ''}`}
-          onClick={() => setShowHelp((v) => !v)}
+          onClick={() => {
+            setShowAbout(false);
+            setShowHelp((v) => !v);
+          }}
           title="Controls & shortcuts (?)"
           aria-label="Controls and help"
         >
           <HelpCircle size={16} />
+        </button>
+
+        <button
+          type="button"
+          className={`ghost-icon-btn about-trigger-btn ${showAbout ? 'is-on' : ''}`}
+          onClick={() => {
+            setShowHelp(false);
+            setShowHandsMenu(false);
+            setShowThemeMenu(false);
+            setShowAbout((v) => !v);
+          }}
+          title="About Cubix, Gemini Neon & puzzle attributions"
+          aria-label="About Cubix and credits"
+        >
+          <Info size={15} />
+          <span>About</span>
         </button>
       </div>
 
@@ -1154,11 +1482,18 @@ export function App() {
           </div>
         )}
 
-        {/* Live Robot Scrambling Progress Pill */}
+        {/* Live Robot / Human / Android / Skeleton Scrambling Progress Pill */}
         {isScrambling && scrambleProgress && (
           <div className="robot-dock-pill glass-pill" role="status">
-            <Bot size={15} color="#818cf8" />
-            <span>{scrambleProgress.phase ?? 'Robot Scrambling'}</span>
+            {mode !== 'magictile'
+              ? renderHandsIcon(handsStyle, 15)
+              : <Bot size={15} />}
+            <span>
+              {scrambleProgress.phase ??
+                (mode === 'magictile'
+                  ? 'Scrambling'
+                  : `${activeHandsOption.shortLabel} Scrambling`)}
+            </span>
             <span className="robot-banner-progress">
               {scrambleProgress.current}/{scrambleProgress.total}
             </span>
@@ -1192,18 +1527,20 @@ export function App() {
           </div>
         )}
 
-        {/* Live Robot Auto-Solve Controls (docked right above Solve button — never occludes top HUD!) */}
+        {/* Live Auto-Solve Controls (docked right above Solve button — never occludes top HUD!) */}
         {robotSolve && (
           <div className="robot-dock-pill glass-pill" role="status">
-            <Bot size={15} color="#38bdf8" />
+            {mode !== 'magictile'
+              ? renderHandsIcon(handsStyle, 15)
+              : <Bot size={15} />}
             <span>
               {mode === 'magictile'
                 ? robotSolve.paused
                   ? 'Solve Paused'
                   : 'Auto-Solving'
                 : robotSolve.paused
-                  ? 'Robot Paused'
-                  : 'Robot Solving'}
+                  ? `${activeHandsOption.shortLabel} Paused`
+                  : `${activeHandsOption.shortLabel} Solving`}
             </span>
             <span className="robot-banner-progress">
               {robotSolve.current}/{robotSolve.total}
@@ -1370,6 +1707,8 @@ export function App() {
           onClose={() => setShowBrowser(false)}
         />
       )}
+      {/* Special About & Attribution Modal */}
+      {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
     </div>
   );
 }

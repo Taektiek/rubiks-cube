@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
+  AlertTriangle,
   Box,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Dices,
@@ -10,13 +12,19 @@ import {
   ExternalLink,
   Layers,
   Loader2,
+  Lock,
   Minus,
   Octagon,
   Plus,
   RotateCcw,
+  Scissors,
   Search,
   Shapes,
+  SlidersHorizontal,
   Sparkles,
+  Trash2,
+  Undo2,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -32,6 +40,26 @@ import {
   ProceduralParams,
   generateProcedural3DPuzzle,
 } from '../puzzle/procedural3d';
+import {
+  CustomPuzzleDesign,
+  DEFAULT_CUSTOM_DESIGN,
+  PCUBES_XML_SNIPPETS,
+  compilePCubesXml,
+  designToPCubesXml,
+  inferEditableDesignFromPCubes,
+} from '../puzzle/pcubesXmlEngine';
+import {
+  CutFeatureKind,
+  DesignMobilityReport,
+  HoverCutPreview,
+  applyFeatureCutToDesign,
+  buildHoverPreviewPlanes,
+  evaluateDesignMobility,
+  getDefaultFeatureAxis,
+  makeDesignNonBlocking,
+  resolveHoveredFeatureAxis,
+} from '../puzzle/visualCutter';
+import { PCubesDesignerPanel } from './PCubesDesignerPanel';
 import { BuiltPCubesScene, buildPCubesVisuals } from '../puzzle/pcubesGeometry';
 import {
   applyLivePCubesRotation,
@@ -39,10 +67,11 @@ import {
   syncPCubesMatrices,
 } from '../puzzle/pcubesInteract';
 import { CubeStyle, Hyper4DConfig, MagicTilePresetId, PuzzleMode } from '../puzzle/types';
-import { HYPER4D_PRESETS } from '../puzzle/hyper4dEngine';
-import { MAGICTILE_PRESETS } from '../puzzle/magicTileEngine';
+import { HYPER4D_PRESETS, Hyper4DPreset } from '../puzzle/hyper4dEngine';
+import { MAGICTILE_PRESETS, MagicTileCategory, MagicTilePreset } from '../puzzle/magicTileEngine';
 import { Hyper4DPreviewStage } from './Hyper4DPreviewStage';
-import { MagicTilePreviewStage } from './MagicTilePreviewStage';
+import { Hyper4DCardGrid } from './Hyper4DCardGrid';
+import { MagicTileCardGrid } from './MagicTileCardGrid';
 import { soundEngine } from '../audio/soundEngine';
 
 const FEATURED_NAMES = [
@@ -187,13 +216,27 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
   onClose,
 }) => {
   const [customN, setCustomN] = useState(currentNxNSize);
+  const [labTab, setLabTab] = useState<'templates' | 'designer' | 'xml'>('templates');
   const [labParams, setLabParams] = useState<ProceduralParams>(DEFAULT_PROCEDURAL_PARAMS);
+  const [customDesign, setCustomDesign] = useState<CustomPuzzleDesign>(DEFAULT_CUSTOM_DESIGN);
+  const [xmlText, setXmlText] = useState<string>(PCUBES_XML_SNIPPETS[0].xml);
+  const [xmlError, setXmlError] = useState<string | null>(null);
   const [labRaw, setLabRaw] = useState<PCubesRawPuzzle | null>(null);
+
+  // Interactive 3D Hover-to-Slice Sculptor & Live Non-Blocking Analyzer state
+  const [labInteractMode, setLabInteractMode] = useState<'twist' | 'slice'>('twist');
+  const [cutFeature, setCutFeature] = useState<CutFeatureKind>('face');
+  const [cutDepth, setCutDepth] = useState<number>(0.167); // 1/3 = classic 3x3!
+  const [cutAllAxes, setCutAllAxes] = useState<boolean>(true);
+  const [cutMirrorPair, setCutMirrorPair] = useState<boolean>(true);
+  const [cutTurnAngle, setCutTurnAngle] = useState<string>('auto');
+  const [cutHistory, setCutHistory] = useState<CustomPuzzleDesign[]>([]);
+  const [hoverCut, setHoverCut] = useState<HoverCutPreview | null>(null);
+  const cutPreviewGroupRef = useRef<THREE.Group | null>(null);
+  const hoverCutRef = useRef<HoverCutPreview | null>(null);
+  const hoverCacheRef = useRef<{ key: string; preview: HoverCutPreview } | null>(null);
   const [hyper4DConfig, setHyper4DConfig] = useState<Hyper4DConfig>(
     currentHyper4DConfig ?? { family: 'tesseract', n: 3 },
-  );
-  const [magicTilePreset, setMagicTilePreset] = useState<MagicTilePresetId>(
-    currentMagicTilePreset ?? 'klein-7-3',
   );
   const [hyper4DStats, setHyper4DStats] = useState<{
     name: string;
@@ -205,14 +248,24 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
   const [catalog, setCatalog] = useState<PCubesCatalogData | null>(catalogMemCache);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>('__FEATURED__');
+  const [selectedCategory, setSelectedCategory] = useState<string>(() =>
+    currentMode === 'hyper4d'
+      ? '__4D__ALL__'
+      : currentMode === 'magictile'
+        ? '__MT__ALL__'
+        : '__FEATURED__',
+  );
+  void currentMagicTilePreset;
   const [page, setPage] = useState(0);
   const [gridDims, setGridDims] = useState<{ cols: number; rows: number }>({
     cols: DEFAULT_COLS,
     rows: DEFAULT_ROWS,
   });
   const [slotStates, setSlotStates] = useState<
-    Record<string, { status: 'loading' | 'ready' | 'error'; twisted?: boolean; parts?: number }>
+    Record<
+      string,
+      { status: 'loading' | 'ready' | 'error'; twisted?: boolean; parts?: number; editable?: boolean }
+    >
   >({});
 
   const pageSize = gridDims.cols * gridDims.rows;
@@ -261,9 +314,48 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
     return picked;
   }, [catalog]);
 
-  // Filter puzzles cleanly
+  const isLabMode = !search.trim() && selectedCategory === '__LAB__';
+  const is4DLabMode = !search.trim() && selectedCategory === '__4D_LAB__';
+  const is4DGridMode = selectedCategory.startsWith('__4D__');
+  const isMTGridMode = selectedCategory.startsWith('__MT__');
+
+  // Filter 4D MagicCube4D puzzles cleanly (supports category + search!)
+  const filtered4DPuzzles = useMemo<Hyper4DPreset[]>(() => {
+    if (!is4DGridMode) return [];
+    const q = search.trim().toLowerCase();
+    const cat = selectedCategory.slice('__4D__'.length);
+    return HYPER4D_PRESETS.filter((p) => {
+      if (cat !== 'ALL__' && p.category !== cat) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.schlafli.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.subtitle.toLowerCase().includes(q)
+      );
+    });
+  }, [is4DGridMode, search, selectedCategory]);
+
+  // Filter MagicTile H²/T²/S² puzzles cleanly (supports category + search!)
+  const filteredMTPuzzles = useMemo<MagicTilePreset[]>(() => {
+    if (!isMTGridMode) return [];
+    const q = search.trim().toLowerCase();
+    const cat = selectedCategory.slice('__MT__'.length);
+    return MAGICTILE_PRESETS.filter((p) => {
+      if (cat !== 'ALL__' && p.category !== cat) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.schlafli.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.subtitle.toLowerCase().includes(q)
+      );
+    });
+  }, [isMTGridMode, search, selectedCategory]);
+
+  // Filter 3D pCubes puzzles cleanly
   const filteredPuzzles = useMemo(() => {
-    if (!catalog) return [];
+    if (is4DGridMode || isMTGridMode || !catalog) return [];
     const q = search.trim().toLowerCase();
 
     if (q) {
@@ -286,14 +378,20 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
     return catalog.puzzles.filter(
       (p) => `${p.group} > ${p.category}` === selectedCategory,
     );
-  }, [catalog, featuredPuzzles, search, selectedCategory]);
+  }, [catalog, featuredPuzzles, is4DGridMode, isMTGridMode, search, selectedCategory]);
 
   // Reset page when filter changes
   useEffect(() => {
     setPage(0);
   }, [search, selectedCategory]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredPuzzles.length / pageSize));
+  const activeTotalCount = is4DGridMode
+    ? filtered4DPuzzles.length
+    : isMTGridMode
+      ? filteredMTPuzzles.length
+      : filteredPuzzles.length;
+
+  const totalPages = Math.max(1, Math.ceil(activeTotalCount / pageSize));
   useEffect(() => {
     if (page >= totalPages) setPage(Math.max(0, totalPages - 1));
   }, [page, totalPages]);
@@ -301,6 +399,14 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
   const pageItems = useMemo(
     () => filteredPuzzles.slice(page * pageSize, (page + 1) * pageSize),
     [filteredPuzzles, page, pageSize],
+  );
+  const page4DItems = useMemo(
+    () => filtered4DPuzzles.slice(page * pageSize, (page + 1) * pageSize),
+    [filtered4DPuzzles, page, pageSize],
+  );
+  const pageMTItems = useMemo(
+    () => filteredMTPuzzles.slice(page * pageSize, (page + 1) * pageSize),
+    [filteredMTPuzzles, page, pageSize],
   );
 
   // Group sidebar categories by top-level group
@@ -444,7 +550,8 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
           slot.camera.aspect = aspect;
           slot.camera.updateProjectionMatrix();
         }
-        const pos = new THREE.Vector3(0, 0, 5.2).applyQuaternion(slot.camQuat);
+        const camDist = aspect < 1 ? 5.3 / Math.max(0.45, aspect) : 5.2;
+        const pos = new THREE.Vector3(0, 0, camDist).applyQuaternion(slot.camQuat);
         const up = new THREE.Vector3(0, 1, 0).applyQuaternion(slot.camQuat);
         slot.camera.position.copy(pos);
         slot.camera.up.copy(up);
@@ -466,25 +573,54 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
     };
   }, []);
 
-  const isLabMode = !search.trim() && selectedCategory === '__LAB__';
-  const is4DMode = !search.trim() && selectedCategory === '__HYPER4D__';
-  const isMagicTileMode = !search.trim() && selectedCategory === '__MAGICTILE__';
-
-  // Dispose any 3D grid slots while in 4D Hyperspace or MagicTile mode so the shared canvas stays clear
+  // Dispose any 3D grid slots while in 4D or MagicTile mode so the shared 3D canvas stays clear
   useEffect(() => {
-    if (!is4DMode && !isMagicTileMode) return;
+    if (!is4DGridMode && !is4DLabMode && !isMTGridMode) return;
     for (const [k, slot] of slotsRef.current.entries()) {
       slot.visuals.dispose();
       slotsRef.current.delete(k);
     }
-  }, [is4DMode, isMagicTileMode]);
+  }, [is4DGridMode, is4DLabMode, isMTGridMode]);
 
-  // Generate procedural 3D puzzle live when in 3D Lab mode
+  const compileAndApplyXml = (src: string) => {
+    const res = compilePCubesXml(src);
+    if (res.ok) {
+      setXmlError(null);
+      setLabRaw(res.puzzle);
+    } else {
+      setXmlError(res.error);
+    }
+  };
+
+  // Generate procedural / designer / XML 3D puzzle live when in 3D Lab mode
   useEffect(() => {
     if (!isLabMode) return;
-    const raw = generateProcedural3DPuzzle(labParams);
-    setLabRaw(raw);
-  }, [isLabMode, labParams]);
+    if (labTab === 'templates') {
+      setXmlError(null);
+      const raw = generateProcedural3DPuzzle(labParams);
+      setLabRaw(raw);
+    } else if (labTab === 'designer') {
+      const generatedXml = designToPCubesXml(customDesign);
+      setXmlText(generatedXml);
+      const res = compilePCubesXml(generatedXml);
+      if (res.ok) {
+        setXmlError(null);
+        setLabRaw(res.puzzle);
+      } else {
+        setXmlError(res.error);
+      }
+    } else {
+      // Initial compile when switching to XML tab
+      const res = compilePCubesXml(xmlText);
+      if (res.ok) {
+        setXmlError(null);
+        setLabRaw(res.puzzle);
+      } else {
+        setXmlError(res.error);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLabMode, labTab, labParams, customDesign]);
 
   // Mount live 3D Lab puzzle into the shared Three.js scissor renderer
   useEffect(() => {
@@ -529,6 +665,12 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
     scene.add(fill);
     scene.add(visuals.root);
 
+    // Dedicated overlay group for live 3D glowing cutting planes in Slice Mode
+    const cutPreviewGroup = new THREE.Group();
+    cutPreviewGroup.renderOrder = 10;
+    scene.add(cutPreviewGroup);
+    cutPreviewGroupRef.current = cutPreviewGroup;
+
     const camera = new THREE.PerspectiveCamera(36, 1.35, 0.1, 50);
 
     slotsRef.current.set(LAB_KEY, {
@@ -547,7 +689,7 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
 
   // Load & mount the current page's puzzles into interactive 3D slots!
   useEffect(() => {
-    if (isLabMode || is4DMode || isMagicTileMode) return;
+    if (isLabMode || is4DGridMode || is4DLabMode || isMTGridMode) return;
     let cancelled = false;
 
     // Dispose slots not on the current page
@@ -560,7 +702,10 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
     }
 
     // Mark loading status for new cards
-    const nextStatus: Record<string, { status: 'loading' | 'ready' | 'error'; twisted?: boolean; parts?: number }> = {};
+    const nextStatus: Record<
+      string,
+      { status: 'loading' | 'ready' | 'error'; twisted?: boolean; parts?: number; editable?: boolean }
+    > = {};
     for (const item of pageItems) {
       const existing = slotsRef.current.get(item.file);
       if (existing) {
@@ -568,6 +713,7 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
           status: 'ready',
           twisted: existing.hasTwisted,
           parts: existing.engine.parts.length,
+          editable: inferEditableDesignFromPCubes(existing.engine.raw) !== null,
         };
       } else {
         nextStatus[item.file] = { status: 'loading' };
@@ -617,9 +763,15 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
             hasTwisted: false,
           });
 
+          const isEditable = inferEditableDesignFromPCubes(raw) !== null;
           setSlotStates((prev) => ({
             ...prev,
-            [item.file]: { status: 'ready', twisted: false, parts: engine.parts.length },
+            [item.file]: {
+              status: 'ready',
+              twisted: false,
+              parts: engine.parts.length,
+              editable: isEditable,
+            },
           }));
         })
         .catch(() => {
@@ -632,7 +784,7 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isLabMode, is4DMode, isMagicTileMode, pageItems, style]);
+  }, [isLabMode, is4DGridMode, is4DLabMode, isMTGridMode, pageItems, style]);
 
   // Cleanup all slots on unmount
   useEffect(() => {
@@ -803,6 +955,17 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
     let hitNormal = new THREE.Vector3(0, 1, 0);
 
     for (const h of hits) {
+      if (h.object.userData?.isInstancedPartBody && typeof h.instanceId === 'number' && h.face) {
+        const inst = h.object as THREE.InstancedMesh;
+        const instMat = new THREE.Matrix4();
+        inst.getMatrixAt(h.instanceId, instMat);
+        instMat.premultiply(inst.matrixWorld);
+        const nm = new THREE.Matrix3().getNormalMatrix(instMat);
+        hitPiece = h.instanceId;
+        hitPoint = h.point.clone();
+        hitNormal = h.face.normal.clone().applyMatrix3(nm).normalize();
+        break;
+      }
       const pid = h.object.userData?.pieceId;
       if (typeof pid === 'number' && h.face) {
         hitPiece = pid;
@@ -848,6 +1011,285 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
     }));
   };
 
+  const currentMobility = useMemo<DesignMobilityReport | null>(() => {
+    if (!isLabMode || labTab !== 'designer') return null;
+    return evaluateDesignMobility(customDesign);
+  }, [isLabMode, labTab, customDesign]);
+
+  const clearCutPreviewMeshes = () => {
+    const grp = cutPreviewGroupRef.current;
+    if (!grp) return;
+    while (grp.children.length > 0) {
+      const child = grp.children[0];
+      grp.remove(child);
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+        else child.material.dispose();
+      }
+    }
+  };
+
+  const renderCutPreviewMeshes = (preview: HoverCutPreview | null) => {
+    clearCutPreviewMeshes();
+    const grp = cutPreviewGroupRef.current;
+    if (!grp || !preview) return;
+
+    // Color-code 3D cut discs directly by predicted mobility:
+    // Emerald = Non-Blocking, Amber = Blocking/Bandaged, Red = Locked
+    const status = preview.predictedMobility.status;
+    const discHex =
+      status === 'free' ? 0x10b981 : status === 'locked' ? 0xef4444 : 0xf59e0b;
+    const ringHex =
+      status === 'free' ? 0x34d399 : status === 'locked' ? 0xf87171 : 0xfbbf24;
+
+    const zAxis = new THREE.Vector3(0, 0, 1);
+    for (const pl of preview.planes) {
+      const nVec = new THREE.Vector3(pl.norm[0], pl.norm[1], pl.norm[2]).normalize();
+      const quat = new THREE.Quaternion().setFromUnitVectors(zAxis, nVec);
+      const pos = nVec.clone().multiplyScalar(pl.worldDist);
+
+      const discGeo = new THREE.CircleGeometry(1.3, 48);
+      const discMat = new THREE.MeshBasicMaterial({
+        color: discHex,
+        transparent: true,
+        opacity: pl.isPrimary ? 0.25 : 0.14,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const disc = new THREE.Mesh(discGeo, discMat);
+      disc.position.copy(pos);
+      disc.quaternion.copy(quat);
+      disc.raycast = () => {};
+      grp.add(disc);
+
+      const ringGeo = new THREE.RingGeometry(1.25, 1.31, 48);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: ringHex,
+        transparent: true,
+        opacity: pl.isPrimary ? 0.94 : 0.65,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.position.copy(pos);
+      ring.quaternion.copy(quat);
+      ring.raycast = () => {};
+      grp.add(ring);
+    }
+  };
+
+  // Clear hover cache & preview meshes whenever Slice settings or design change
+  useEffect(() => {
+    hoverCacheRef.current = null;
+    hoverCutRef.current = null;
+    setHoverCut(null);
+    clearCutPreviewMeshes();
+  }, [labInteractMode, cutFeature, cutDepth, cutAllAxes, cutMirrorPair, cutTurnAngle, customDesign]);
+
+  const activateSliceMode = () => {
+    // If user activates Slice while on Templates, seamlessly lift current template into Designer!
+    if (labTab === 'templates') {
+      const inferred = labRaw ? inferEditableDesignFromPCubes(labRaw) : null;
+      const nextDesign = inferred ?? customDesign;
+      setCustomDesign(nextDesign);
+      setXmlText(designToPCubesXml(nextDesign));
+      setLabTab('designer');
+    } else if (labTab === 'xml') {
+      setLabTab('designer');
+    }
+    setLabInteractMode('slice');
+  };
+
+  const commitFeatureCut = (target?: HoverCutPreview | null) => {
+    const labelPrefix =
+      cutFeature === 'face' ? 'Face' : cutFeature === 'corner' ? 'Corner' : 'Edge';
+    const def = getDefaultFeatureAxis(cutFeature, customDesign.baseSolid);
+    const primaryNorm = target ? target.norm : def.norm;
+    const orbitNormals = target
+      ? resolveHoveredFeatureAxis(
+          new THREE.Vector3(target.norm[0], target.norm[1], target.norm[2]),
+          new THREE.Vector3(target.norm[0], target.norm[1], target.norm[2]),
+          cutFeature,
+          customDesign.baseSolid,
+        ).orbit
+      : def.orbit;
+    const xmlDist = target ? target.xmlDist : cutDepth;
+    const turnExpr = target
+      ? target.turnExpr
+      : cutTurnAngle === 'auto'
+        ? def.turn
+        : cutTurnAngle;
+
+    setCutHistory((hist) => [...hist.slice(-19), customDesign]);
+    const updated = applyFeatureCutToDesign(customDesign, {
+      primaryNorm,
+      orbitNormals,
+      xmlDist,
+      allMatchingAxes: cutAllAxes,
+      mirrorPair: cutMirrorPair,
+      turnExpr,
+      labelPrefix,
+    });
+    setCustomDesign(updated);
+    setXmlText(designToPCubesXml(updated));
+    hoverCacheRef.current = null;
+    hoverCutRef.current = null;
+    setHoverCut(null);
+    clearCutPreviewMeshes();
+    soundEngine.playTurn(false);
+  };
+
+  const handleLabStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (labInteractMode !== 'slice' || activeDragRef.current) return;
+    const slot = slotsRef.current.get('__LAB_PREVIEW__');
+    if (!slot) return;
+
+    const rect = slot.el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, slot.camera);
+    const hits = raycaster.intersectObjects(slot.visuals.root.children, true);
+
+    let hitPoint: THREE.Vector3 | null = null;
+    let hitNormal: THREE.Vector3 | null = null;
+
+    for (const h of hits) {
+      if (h.object.userData?.isInstancedPartBody && typeof h.instanceId === 'number' && h.face) {
+        const inst = h.object as THREE.InstancedMesh;
+        const instMat = new THREE.Matrix4();
+        inst.getMatrixAt(h.instanceId, instMat);
+        instMat.premultiply(inst.matrixWorld);
+        const nm = new THREE.Matrix3().getNormalMatrix(instMat);
+        hitPoint = h.point.clone();
+        hitNormal = h.face.normal.clone().applyMatrix3(nm).normalize();
+        break;
+      }
+      if (typeof h.object.userData?.pieceId === 'number' && h.face) {
+        hitPoint = h.point.clone();
+        const nm = new THREE.Matrix3().getNormalMatrix(h.object.matrixWorld);
+        hitNormal = h.face.normal.clone().applyMatrix3(nm).normalize();
+        break;
+      }
+    }
+
+    if (!hitPoint || !hitNormal) {
+      if (hoverCutRef.current) {
+        hoverCutRef.current = null;
+        setHoverCut(null);
+        clearCutPreviewMeshes();
+      }
+      return;
+    }
+
+    const resolved = resolveHoveredFeatureAxis(
+      hitPoint,
+      hitNormal,
+      cutFeature,
+      customDesign.baseSolid,
+    );
+    const signedDist = cutMirrorPair ? cutDepth : cutDepth * resolved.hitSign;
+    const turnExpr = cutTurnAngle === 'auto' ? resolved.turn : cutTurnAngle;
+
+    const cacheKey = `${cutFeature}|${resolved.norm.join(',')}|${signedDist.toFixed(3)}|${cutAllAxes}|${cutMirrorPair}|${turnExpr}|${customDesign.axes.length}`;
+    if (hoverCacheRef.current?.key === cacheKey) {
+      if (hoverCutRef.current !== hoverCacheRef.current.preview) {
+        hoverCutRef.current = hoverCacheRef.current.preview;
+        renderCutPreviewMeshes(hoverCacheRef.current.preview);
+        setHoverCut(hoverCacheRef.current.preview);
+      }
+      return;
+    }
+
+    const labelPrefix =
+      cutFeature === 'face' ? 'Face' : cutFeature === 'corner' ? 'Corner' : 'Edge';
+    const candidate = applyFeatureCutToDesign(customDesign, {
+      primaryNorm: resolved.norm,
+      orbitNormals: resolved.orbit,
+      xmlDist: signedDist,
+      allMatchingAxes: cutAllAxes,
+      mirrorPair: cutMirrorPair,
+      turnExpr,
+      labelPrefix,
+    });
+    const predictedMobility = evaluateDesignMobility(candidate);
+    const planes = buildHoverPreviewPlanes({
+      primaryNorm: resolved.norm,
+      orbitNormals: resolved.orbit,
+      xmlDist: signedDist,
+      allMatchingAxes: cutAllAxes,
+      mirrorPair: cutMirrorPair,
+      scaleFactor: slot.engine.scaleFactor,
+      centerOffset: slot.engine.centerOffset,
+    });
+
+    const preview: HoverCutPreview = {
+      featureKind: cutFeature,
+      norm: resolved.norm,
+      xmlDist: signedDist,
+      planes,
+      axisLabel: resolved.label,
+      turnExpr,
+      predictedMobility,
+    };
+
+    hoverCacheRef.current = { key: cacheKey, preview };
+    hoverCutRef.current = preview;
+    renderCutPreviewMeshes(preview);
+    setHoverCut(preview);
+  };
+
+  const handleLabStagePointerLeave = () => {
+    if (hoverCutRef.current) {
+      hoverCutRef.current = null;
+      setHoverCut(null);
+      clearCutPreviewMeshes();
+    }
+  };
+
+  const handleLabStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Right / middle click always orbits the 3D puzzle smoothly
+    if (labInteractMode !== 'slice' || e.button !== 0) {
+      handleCardPointerDown('__LAB_PREVIEW__', e);
+      return;
+    }
+
+    // If hovering over the 3D solid in Slice mode, one left-click applies the glowing cut immediately!
+    if (hoverCutRef.current) {
+      e.preventDefault();
+      commitFeatureCut(hoverCutRef.current);
+      return;
+    }
+
+    // Clicking empty background around the cube orbits smoothly
+    const slot = slotsRef.current.get('__LAB_PREVIEW__');
+    if (slot) {
+      activeDragRef.current = {
+        slot,
+        pointerId: e.pointerId,
+        phase: 'orbit',
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        lastTime: performance.now(),
+        partIdx: -1,
+        hitPoint: new THREE.Vector3(),
+        hitNormal: new THREE.Vector3(),
+        check: null,
+        screenDirX: 1,
+        screenDirY: 0,
+        currentAngle: 0,
+        velRadPerSec: 0,
+      };
+    }
+  };
+
   const openPuzzleInStudio = async (item: PCubesCatalogItem) => {
     const slot = slotsRef.current.get(item.file);
     if (slot) {
@@ -858,6 +1300,19 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
     if (raw.ok) {
       onSelectPuzzle(item, raw);
     }
+  };
+
+  const openPuzzleInLab = async (item: PCubesCatalogItem) => {
+    const slot = slotsRef.current.get(item.file);
+    const raw = slot ? slot.engine.raw : await fetchPCubesPuzzle(item.file);
+    if (!raw || !raw.ok) return;
+    const inferred = inferEditableDesignFromPCubes(raw);
+    if (!inferred) return;
+    setCustomDesign(inferred);
+    setXmlText(designToPCubesXml(inferred));
+    setLabTab('designer');
+    setSearch('');
+    setSelectedCategory('__LAB__');
   };
 
   return (
@@ -905,19 +1360,9 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
 
           <button
             type="button"
-            className="turn-chip"
+            className="turn-chip browser-random-btn"
             onClick={onSelectRandom}
             disabled={isLoadingRandom}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '7px 12px',
-              background: 'rgba(129, 140, 248, 0.16)',
-              borderColor: 'rgba(129, 140, 248, 0.42)',
-              color: '#e0e7ff',
-              whiteSpace: 'nowrap',
-            }}
             title={
               catalog
                 ? `Load a random puzzle from all ${catalog.total.toLocaleString()} puzzles`
@@ -938,10 +1383,10 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
           </button>
         </div>
 
-        {/* Studio Originals Quick Strip (Custom NxN, Oskar's Mixup, DaYan Bagua) */}
+        {/* Studio Originals Quick Strip (Custom NxN up to 32x32, Oskar's Mixup, DaYan Bagua) */}
         <div className="browser-originals-strip">
           <span className="originals-label">Studio Originals</span>
-          {[2, 3, 4, 5].map((n) => (
+          {[2, 3, 4, 5, 8, 16, 32].map((n) => (
             <button
               key={n}
               type="button"
@@ -954,7 +1399,7 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
               {n}×{n}
             </button>
           ))}
-          <div className="nxn-stepper" title="Custom N×N cube (2×2 to 10×10)">
+          <div className="nxn-stepper" title="Custom N×N cube (2×2 to 32×32)">
             <button
               type="button"
               className="step-btn"
@@ -977,8 +1422,8 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
             <button
               type="button"
               className="step-btn"
-              disabled={customN >= 10}
-              onClick={() => setCustomN((n) => Math.min(10, n + 1))}
+              disabled={customN >= 32}
+              onClick={() => setCustomN((n) => Math.min(32, n + 1))}
               aria-label="Increase N"
             >
               <Plus size={12} />
@@ -1071,45 +1516,113 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
 
             <button
               type="button"
-              className={`cat-item ${is4DMode ? 'active' : ''}`}
-              onClick={() => {
-                setSearch('');
-                setSelectedCategory('__HYPER4D__');
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Box size={13} color="#e879f9" />
-                4D Hyperspace
-              </span>
-              <span className="cat-count">4D</span>
-            </button>
-
-            <button
-              type="button"
-              className={`cat-item ${isMagicTileMode ? 'active' : ''}`}
-              onClick={() => {
-                setSearch('');
-                setSelectedCategory('__MAGICTILE__');
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Disc size={13} color="#38bdf8" />
-                MagicTile H²/T²
-              </span>
-              <span className="cat-count">{MAGICTILE_PRESETS.length}</span>
-            </button>
-
-            <button
-              type="button"
               className={`cat-item ${!search && selectedCategory === '__ALL__' ? 'active' : ''}`}
               onClick={() => {
                 setSearch('');
                 setSelectedCategory('__ALL__');
               }}
             >
-              <span>All Puzzles</span>
+              <span>All 3D Puzzles</span>
               <span className="cat-count">{catalog?.total ?? 0}</span>
             </button>
+
+            {/* 4D MagicCube4D Catalog Group (browsable live 4D card grid!) */}
+            <div className="cat-group">
+              <div className="cat-group-title" style={{ color: '#e879f9' }}>
+                4D MagicCube4D
+              </div>
+              <button
+                type="button"
+                className={`cat-item ${selectedCategory === '__4D__ALL__' ? 'active' : ''}`}
+                onClick={() => {
+                  setSearch('');
+                  setSelectedCategory('__4D__ALL__');
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Box size={13} color="#e879f9" />
+                  All 4D (MC4D)
+                </span>
+                <span className="cat-count">{HYPER4D_PRESETS.length}</span>
+              </button>
+              {(['Regular Polychora', 'Hypercuboids', 'Polyhedral Prisms', 'Duoprisms'] as const).map(
+                (cat4) => {
+                  const key = `__4D__${cat4}`;
+                  const count = HYPER4D_PRESETS.filter((p) => p.category === cat4).length;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`cat-item ${selectedCategory === key ? 'active' : ''}`}
+                      onClick={() => {
+                        setSearch('');
+                        setSelectedCategory(key);
+                      }}
+                    >
+                      <span className="cat-name">{cat4}</span>
+                      <span className="cat-count">{count}</span>
+                    </button>
+                  );
+                },
+              )}
+              <button
+                type="button"
+                className={`cat-item ${is4DLabMode ? 'active' : ''}`}
+                onClick={() => {
+                  setSearch('');
+                  setSelectedCategory('__4D_LAB__');
+                }}
+              >
+                <span className="cat-name">Custom 4D Lab</span>
+                <span className="cat-count">∞</span>
+              </button>
+            </div>
+
+            {/* MagicTile Non-Euclidean Catalog Group (browsable live Poincaré / Torus / Sphere card grid!) */}
+            <div className="cat-group">
+              <div className="cat-group-title" style={{ color: '#38bdf8' }}>
+                MagicTile H² / T² / S²
+              </div>
+              <button
+                type="button"
+                className={`cat-item ${selectedCategory === '__MT__ALL__' ? 'active' : ''}`}
+                onClick={() => {
+                  setSearch('');
+                  setSelectedCategory('__MT__ALL__');
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Disc size={13} color="#38bdf8" />
+                  All MagicTile
+                </span>
+                <span className="cat-count">{MAGICTILE_PRESETS.length}</span>
+              </button>
+              {(
+                [
+                  'Hyperbolic {p,3}',
+                  'Hyperbolic {p,q}',
+                  'Flat Tori & Klein Bottles',
+                  'Spherical & Projective ℝP²',
+                ] as MagicTileCategory[]
+              ).map((catMT) => {
+                const key = `__MT__${catMT}`;
+                const count = MAGICTILE_PRESETS.filter((p) => p.category === catMT).length;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`cat-item ${selectedCategory === key ? 'active' : ''}`}
+                    onClick={() => {
+                      setSearch('');
+                      setSelectedCategory(key);
+                    }}
+                  >
+                    <span className="cat-name">{catMT}</span>
+                    <span className="cat-count">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
 
             {groupedCategories.map((grp) => (
               <div key={grp.group} className="cat-group">
@@ -1140,94 +1653,52 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
 
             <div className="browser-grid-host" ref={gridViewportRef}>
               {/* Single shared WebGL Scissor Canvas rendering all 12 live 3D cards! */}
-              <canvas ref={sharedCanvasRef} className="browser-shared-canvas" />
+              <canvas
+                ref={sharedCanvasRef}
+                className="browser-shared-canvas"
+                style={{ display: is4DGridMode || is4DLabMode || isMTGridMode ? 'none' : undefined }}
+              />
 
               <div className="browser-grid-scroll">
-                {isMagicTileMode ? (
+                {isMTGridMode ? (
+                  <MagicTileCardGrid
+                    items={pageMTItems}
+                    cols={gridDims.cols}
+                    rows={gridDims.rows}
+                    onOpen={(id) => {
+                      onSelectMagicTile(id);
+                      onClose();
+                    }}
+                  />
+                ) : is4DGridMode ? (
+                  <Hyper4DCardGrid
+                    items={page4DItems}
+                    cols={gridDims.cols}
+                    rows={gridDims.rows}
+                    onOpen={(cfg) => {
+                      onSelectHyper4D(cfg);
+                      onClose();
+                    }}
+                    onEditInLab={(cfg) => {
+                      const dims: [number, number, number, number] =
+                        cfg.family === 'hypercuboid' && cfg.dims
+                          ? [...cfg.dims]
+                          : [
+                              Math.min(4, cfg.n ?? 3),
+                              Math.min(4, cfg.n ?? 3),
+                              Math.min(4, cfg.n ?? 3),
+                              Math.min(4, cfg.n ?? 3),
+                            ];
+                      setCustom4DDims(dims);
+                      setHyper4DConfig({ family: 'hypercuboid', dims });
+                      setSearch('');
+                      setSelectedCategory('__4D_LAB__');
+                    }}
+                  />
+                ) : is4DLabMode ? (
                   <div className="lab-layout hyper4d-lab-layout">
                     <div className="lab-controls hyper4d-controls-col">
-                      <div className="lab-section-title">Hyperbolic (H²) &amp; Torus (T²) Surfaces</div>
-                      <div className="hyper4d-preset-list">
-                        {MAGICTILE_PRESETS.map((preset) => {
-                          const isSelected = magicTilePreset === preset.id;
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              className={`hyper4d-preset-card magictile-preset-card ${isSelected ? 'active' : ''}`}
-                              onClick={() => setMagicTilePreset(preset.id)}
-                            >
-                              <div className="hyper4d-preset-top">
-                                <span className="hyper4d-preset-name">{preset.name}</span>
-                                <span className="hyper4d-preset-badge magictile-badge">{preset.badge}</span>
-                              </div>
-                              <div className="hyper4d-preset-sub">{preset.subtitle}</div>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="lab-summary">
-                        {(() => {
-                          const activeP =
-                            MAGICTILE_PRESETS.find((x) => x.id === magicTilePreset) ?? MAGICTILE_PRESETS[0];
-                          return (
-                            <>
-                              <div className="lab-summary-name">{activeP.name}</div>
-                              <div className="lab-summary-meta">
-                                {activeP.faceCount} quotient faces · Genus {activeP.genus} ·{' '}
-                                {activeP.faceCount * (1 + 2 * activeP.p)} stickers
-                              </div>
-                            </>
-                          );
-                        })()}
-                        <button
-                          type="button"
-                          className="action-btn primary"
-                          style={{ width: '100%', justifyContent: 'center', marginTop: 10 }}
-                          onClick={() => {
-                            onSelectMagicTile(magicTilePreset);
-                            onClose();
-                          }}
-                        >
-                          <ExternalLink size={14} />
-                          <span>Open MagicTile in Studio</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="lab-preview-wrap hyper4d-preview-wrap">
-                      <MagicTilePreviewStage presetId={magicTilePreset} />
-                    </div>
-                  </div>
-                ) : is4DMode ? (
-                  <div className="lab-layout hyper4d-lab-layout">
-                    <div className="lab-controls hyper4d-controls-col">
-                      <div className="lab-section-title">4D Polychora & Tesseracts</div>
-                      <div className="hyper4d-preset-list">
-                        {HYPER4D_PRESETS.map((preset) => {
-                          const isSelected =
-                            JSON.stringify(hyper4DConfig) === JSON.stringify(preset.config);
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              className={`hyper4d-preset-card ${isSelected ? 'active' : ''}`}
-                              onClick={() => setHyper4DConfig(preset.config)}
-                            >
-                              <div className="hyper4d-preset-top">
-                                <span className="hyper4d-preset-name">{preset.name}</span>
-                                <span className="hyper4d-preset-badge">{preset.badge}</span>
-                              </div>
-                              <div className="hyper4d-preset-sub">{preset.subtitle}</div>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="lab-section-title" style={{ marginTop: 12 }}>
-                        Custom 4D Hypercuboid (X×Y×Z×W)
-                      </div>
+                      <div className="lab-section-title">Custom 4D Hypercuboid (X×Y×Z×W)</div>
                       <div className="lab-param-stack">
                         {(['X', 'Y', 'Z', 'W'] as const).map((label, idx) => (
                           <label key={label} className="lab-slider-row">
@@ -1274,7 +1745,7 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
                           }}
                         >
                           <ExternalLink size={14} />
-                          <span>Open 4D Puzzle in Studio (with Robot Arms)</span>
+                          <span>Open Custom 4D in Studio</span>
                         </button>
                       </div>
                     </div>
@@ -1287,9 +1758,37 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
                     </div>
                   </div>
                 ) : isLabMode ? (
-                  <div className="lab-layout">
+                  <div
+                    className={`lab-layout ${labTab !== 'templates' ? 'is-wide-editor' : ''} ${
+                      labInteractMode === 'slice' ? 'is-slice-focus' : ''
+                    }`}
+                  >
                     <div className="lab-controls">
-                      <div className="lab-section-title">Generator Family</div>
+                      <div className="lab-mode-tabs" role="tablist" aria-label="3D Lab mode">
+                        {(
+                          [
+                            ['templates', 'Templates'],
+                            ['designer', 'Designer'],
+                            ['xml', 'pCubes XML'],
+                          ] as const
+                        ).map(([tabId, tabLabel]) => (
+                          <button
+                            key={tabId}
+                            type="button"
+                            role="tab"
+                            aria-selected={labTab === tabId}
+                            className={`lab-mode-tab ${labTab === tabId ? 'active' : ''}`}
+                            onClick={() => setLabTab(tabId)}
+                          >
+                            {tabLabel}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="lab-scroll-body">
+                      {labTab === 'templates' ? (
+                        <>
+                          <div className="lab-section-title">Generator Family</div>
                       <div className="lab-kind-grid">
                         {(
                           [
@@ -1325,7 +1824,7 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
                               <input
                                 type="range"
                                 min={1}
-                                max={6}
+                                max={32}
                                 step={1}
                                 value={labParams[field]}
                                 onChange={(e) =>
@@ -1335,6 +1834,39 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
                               <span className="lab-val">{labParams[field]}</span>
                             </label>
                           ))}
+                          <div className="lab-kind-grid" style={{ marginTop: 2 }}>
+                            {(
+                              [
+                                [3, 3, 5],
+                                [8, 8, 8],
+                                [16, 16, 16],
+                                [32, 32, 32],
+                                [32, 16, 8],
+                              ] as [number, number, number][]
+                            ).map(([pa, pb, pc]) => (
+                              <button
+                                key={`${pa}x${pb}x${pc}`}
+                                type="button"
+                                className={`turn-chip ${
+                                  labParams.cuboidA === pa &&
+                                  labParams.cuboidB === pb &&
+                                  labParams.cuboidC === pc
+                                    ? 'lab-chip-active'
+                                    : ''
+                                }`}
+                                onClick={() =>
+                                  setLabParams((p) => ({
+                                    ...p,
+                                    cuboidA: pa,
+                                    cuboidB: pb,
+                                    cuboidC: pc,
+                                  }))
+                                }
+                              >
+                                {pa}×{pb}×{pc}
+                              </button>
+                            ))}
+                          </div>
                           <label className="lab-check-row">
                             <input
                               type="checkbox"
@@ -1524,6 +2056,25 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
                           )}
                         </div>
                       )}
+                        </>
+                      ) : (
+                        <PCubesDesignerPanel
+                          mode={labTab}
+                          design={customDesign}
+                          onChangeDesign={setCustomDesign}
+                          xmlText={xmlText}
+                          onChangeXml={setXmlText}
+                          onCompileXml={compileAndApplyXml}
+                          onSwitchToXmlWithDesign={() => {
+                            const generated = designToPCubesXml(customDesign);
+                            setXmlText(generated);
+                            setLabTab('xml');
+                            compileAndApplyXml(generated);
+                          }}
+                          compileError={xmlError}
+                        />
+                      )}
+                      </div>
 
                       <div className="lab-summary">
                         {labRaw && (
@@ -1563,7 +2114,7 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
                     </div>
 
                     <div
-                      className="lab-stage"
+                      className={`lab-stage ${labInteractMode === 'slice' ? 'is-slice-mode' : ''}`}
                       ref={(el) => {
                         if (el) {
                           cardElMapRef.current.set('__LAB_PREVIEW__', el);
@@ -1573,22 +2124,296 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
                           cardElMapRef.current.delete('__LAB_PREVIEW__');
                         }
                       }}
-                      onPointerDown={(e) => handleCardPointerDown('__LAB_PREVIEW__', e)}
+                      onPointerDown={handleLabStagePointerDown}
+                      onPointerMove={handleLabStagePointerMove}
+                      onPointerLeave={handleLabStagePointerLeave}
                       onContextMenu={(e) => e.preventDefault()}
                     >
                       <div className="card-stage-badges">
-                        <span className="card-hint-pill" style={{ opacity: 0.9 }}>
-                          Drag puzzle to test-twist · Right-drag to orbit
-                        </span>
+                        <div
+                          className="lab-interact-switch"
+                          onPointerDown={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            className={`lab-interact-btn ${labInteractMode === 'slice' ? 'active' : ''}`}
+                            onClick={activateSliceMode}
+                            title="Hover any face, corner, or edge and click to slice"
+                          >
+                            <Scissors size={12} />
+                            <span>Slice</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`lab-interact-btn ${labInteractMode === 'twist' ? 'active' : ''}`}
+                            onClick={() => setLabInteractMode('twist')}
+                            title="Drag directly on the 3D puzzle to test-twist layers"
+                          >
+                            <RotateCcw size={12} />
+                            <span>Test-Twist</span>
+                          </button>
+                        </div>
                         <button
                           type="button"
                           className="card-reset-btn"
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => resetPreviewSlot('__LAB_PREVIEW__', e)}
-                          title="Reset preview"
+                          title="Reset preview orientation & twists"
                         >
                           <RotateCcw size={12} />
                         </button>
                       </div>
+
+                      {/* Live Mobility Status & Hover Cut Prediction Banner */}
+                      {(hoverCut || currentMobility) && (
+                        <div
+                          className={`lab-mobility-banner is-${
+                            hoverCut ? hoverCut.predictedMobility.status : currentMobility!.status
+                          }`}
+                          onPointerDown={(e) => e.stopPropagation()}
+                        >
+                          {hoverCut ? (
+                            <div className="lab-mob-body">
+                              <div className="lab-mob-head">
+                                {hoverCut.predictedMobility.status === 'free' ? (
+                                  <CheckCircle2 size={14} className="lab-mob-ico" />
+                                ) : hoverCut.predictedMobility.status === 'locked' ? (
+                                  <Lock size={14} className="lab-mob-ico" />
+                                ) : (
+                                  <AlertTriangle size={14} className="lab-mob-ico" />
+                                )}
+                                <span className="lab-mob-title">
+                                  Click to cut {hoverCut.axisLabel} ·{' '}
+                                  {hoverCut.predictedMobility.status === 'free'
+                                    ? `Non-Blocking (${hoverCut.predictedMobility.parts} pcs)`
+                                    : hoverCut.predictedMobility.status === 'locked'
+                                      ? 'Locked'
+                                      : `Blocking (${hoverCut.predictedMobility.parts} pcs)`}
+                                </span>
+                              </div>
+                              <div className="lab-mob-detail">
+                                {hoverCut.planes.length}{' '}
+                                {hoverCut.planes.length === 1 ? 'plane' : 'planes'} at{' '}
+                                {cutMirrorPair && Math.abs(hoverCut.xmlDist) > 0.015
+                                  ? `±${Math.abs(hoverCut.xmlDist).toFixed(3)}`
+                                  : hoverCut.xmlDist.toFixed(3)}{' '}
+                                · {hoverCut.predictedMobility.detail}
+                              </div>
+                            </div>
+                          ) : currentMobility ? (
+                            <>
+                              <div className="lab-mob-body">
+                                <div className="lab-mob-head">
+                                  {currentMobility.status === 'free' ? (
+                                    <CheckCircle2 size={14} className="lab-mob-ico" />
+                                  ) : currentMobility.status === 'blank' ? (
+                                    <Scissors size={14} className="lab-mob-ico" />
+                                  ) : currentMobility.status === 'locked' ? (
+                                    <Lock size={14} className="lab-mob-ico" />
+                                  ) : (
+                                    <AlertTriangle size={14} className="lab-mob-ico" />
+                                  )}
+                                  <span className="lab-mob-title">
+                                    {currentMobility.status === 'blank' &&
+                                    cutFeature === 'face' &&
+                                    Math.abs(cutDepth - 0.167) < 0.01 &&
+                                    cutAllAxes &&
+                                    cutMirrorPair
+                                      ? 'Blank Cube — Click any face to make a 3×3!'
+                                      : currentMobility.title}
+                                  </span>
+                                </div>
+                                <div className="lab-mob-detail">
+                                  {currentMobility.status === 'blank'
+                                    ? 'Keep All Axes + ± Pair ON for non-blocking cuts. Turn them OFF to create blocking puzzles.'
+                                    : currentMobility.detail}
+                                </div>
+                              </div>
+                              {(currentMobility.status === 'blocking' ||
+                                currentMobility.status === 'locked') && (
+                                <button
+                                  type="button"
+                                  className="lab-fix-btn"
+                                  onClick={() => {
+                                    setCutHistory((h) => [...h.slice(-19), customDesign]);
+                                    const fixed = makeDesignNonBlocking(customDesign);
+                                    setCustomDesign(fixed);
+                                    setXmlText(designToPCubesXml(fixed));
+                                    setCutAllAxes(true);
+                                    setCutMirrorPair(true);
+                                    soundEngine.playTurn(false);
+                                  }}
+                                  title="Symmetrize cut planes & turn angles so every axis turns freely without blocking"
+                                >
+                                  <Wand2 size={12} />
+                                  <span>Make Non-Blocking</span>
+                                </button>
+                              )}
+                            </>
+                          ) : null}
+                        </div>
+                      )}
+
+                      {/* Bottom Floating Intuitive Hover-to-Slice Controls Dock */}
+                      {labInteractMode === 'slice' ? (
+                        <div
+                          className="lab-slice-dock"
+                          onPointerDown={(e) => e.stopPropagation()}
+                        >
+                          <div className="lab-slice-row">
+                            <div className="lab-slice-group" title="Hover & cut along Faces, Corners, or Edges">
+                              {(
+                                [
+                                  ['face', 'Faces (90°)'],
+                                  ['corner', 'Corners (120°)'],
+                                  ['edge', 'Edges (180°)'],
+                                ] as [CutFeatureKind, string][]
+                              ).map(([kind, lbl]) => (
+                                <button
+                                  key={kind}
+                                  type="button"
+                                  className={`lab-slice-chip ${cutFeature === kind ? 'active' : ''}`}
+                                  onClick={() => setCutFeature(kind)}
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="lab-slice-group" title="Slice depth preset">
+                              {(
+                                [
+                                  [0, '2×2 (0)'],
+                                  [0.167, '3×3 (1/3)'],
+                                  [0.25, '1/4'],
+                                  [0.333, '1/5'],
+                                ] as [number, string][]
+                              ).map(([d, lbl]) => (
+                                <button
+                                  key={lbl}
+                                  type="button"
+                                  className={`lab-slice-chip ${Math.abs(cutDepth - d) < 0.008 ? 'active' : ''}`}
+                                  onClick={() => setCutDepth(d)}
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                              <label className="lab-depth-slider-wrap" title="Fine-tune slice depth (0 = center)">
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={0.42}
+                                  step={0.005}
+                                  value={cutDepth}
+                                  onChange={(e) => setCutDepth(Number(e.target.value))}
+                                />
+                                <span>{cutDepth.toFixed(2)}</span>
+                              </label>
+                            </div>
+                          </div>
+
+                          <div className="lab-slice-row">
+                            <div
+                              className="lab-slice-group"
+                              title="Non-blocking symmetry rules: keep both ON for clean non-blocking puzzles"
+                            >
+                              <button
+                                type="button"
+                                className={`lab-slice-chip ${cutAllAxes ? 'is-safe-on' : ''}`}
+                                onClick={() => setCutAllAxes((v) => !v)}
+                                title="Cut all matching axes identically (e.g. X, Y, Z together). Keeps puzzles non-blocking!"
+                              >
+                                All Axes {cutAllAxes ? 'ON' : 'OFF'}
+                              </button>
+                              <button
+                                type="button"
+                                className={`lab-slice-chip ${cutMirrorPair ? 'is-safe-on' : ''}`}
+                                onClick={() => setCutMirrorPair((v) => !v)}
+                                title="Cut both +depth and -depth symmetrically. Turning OFF creates single-sided blocking cuts."
+                              >
+                                ± Pair {cutMirrorPair ? 'ON' : 'OFF'}
+                              </button>
+                            </div>
+
+                            <div className="lab-slice-group" title="Turn step angle for new cuts">
+                              {(
+                                [
+                                  ['auto', 'Auto'],
+                                  ['Pi / 2', '90°'],
+                                  ['2 * Pi / 3', '120°'],
+                                  ['Pi', '180°'],
+                                ] as const
+                              ).map(([expr, lbl]) => (
+                                <button
+                                  key={expr}
+                                  type="button"
+                                  className={`lab-slice-chip ${cutTurnAngle === expr ? 'active' : ''}`}
+                                  onClick={() => setCutTurnAngle(expr)}
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="lab-slice-group">
+                              <button
+                                type="button"
+                                className="lab-slice-chip is-apply"
+                                onClick={() => commitFeatureCut(hoverCut)}
+                                title="Apply the selected cut immediately"
+                              >
+                                <Scissors size={11} />
+                                <span>Apply Cut</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="lab-slice-chip"
+                                disabled={cutHistory.length === 0}
+                                onClick={() => {
+                                  if (cutHistory.length === 0) return;
+                                  const prev = cutHistory[cutHistory.length - 1];
+                                  setCutHistory((h) => h.slice(0, -1));
+                                  setCustomDesign(prev);
+                                  setXmlText(designToPCubesXml(prev));
+                                }}
+                                title="Undo last cut"
+                              >
+                                <Undo2 size={11} />
+                                <span>Undo</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="lab-slice-chip is-danger"
+                                onClick={() => {
+                                  setCutHistory((h) => [...h.slice(-19), customDesign]);
+                                  const cleared: CustomPuzzleDesign = {
+                                    ...customDesign,
+                                    name: 'Custom Cube',
+                                    baseSolid: 'cube',
+                                    scaleX: 1,
+                                    scaleY: 1,
+                                    scaleZ: 1,
+                                    axes: [],
+                                    bandagePreset: 'none',
+                                    ghostAngleDeg: 0,
+                                    crazyCircle: false,
+                                  };
+                                  setCustomDesign(cleared);
+                                  setXmlText(designToPCubesXml(cleared));
+                                }}
+                                title="Start fresh from an uncut Blank Cube (1 click to make a 3×3!)"
+                              >
+                                <Trash2 size={11} />
+                                <span>Blank Cube</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="lab-stage-bottom-hint">
+                          Drag puzzle to test-twist · Right-drag to orbit · Switch to <strong>Slice</strong> to cut visually
+                        </div>
+                      )}
                     </div>
                   </div>
                 ) : (
@@ -1627,19 +2452,36 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
                           <div className="card-overlay-state err">Preview unavailable</div>
                         )}
                         {st?.status === 'ready' && (
-                          <div className="card-stage-badges">
-                            <span className="card-hint-pill">Drag to twist</span>
-                            {st.twisted && (
+                          <>
+                            <div className="card-stage-badges">
+                              <span className="card-hint-pill">Drag to twist</span>
+                              {st.twisted && (
+                                <button
+                                  type="button"
+                                  className="card-reset-btn"
+                                  onClick={(e) => resetPreviewSlot(item.file, e)}
+                                  title="Reset preview"
+                                >
+                                  <RotateCcw size={11} />
+                                </button>
+                              )}
+                            </div>
+                            {st.editable && (
                               <button
                                 type="button"
-                                className="card-reset-btn"
-                                onClick={(e) => resetPreviewSlot(item.file, e)}
-                                title="Reset preview"
+                                className="card-lab-btn card-lab-hover-btn"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openPuzzleInLab(item);
+                                }}
+                                title="Edit configuration in 3D Generator Lab & pCubes XML"
                               >
-                                <RotateCcw size={11} />
+                                <SlidersHorizontal size={11} />
+                                <span>Edit in Lab</span>
                               </button>
                             )}
-                          </div>
+                          </>
                         )}
                       </div>
 
@@ -1671,13 +2513,14 @@ export const PuzzleBrowser: React.FC<PuzzleBrowserProps> = ({
               </div>
             </div>
 
-            {/* Pagination Footer */}
-            {!isLabMode && !is4DMode && !isMagicTileMode && (
+            {/* Pagination Footer (unified across 3D, 4D MagicCube4D, and MagicTile grids!) */}
+            {!isLabMode && !is4DLabMode && (
               <div className="browser-pagination">
                 <span className="pagination-info">
-                  Showing {filteredPuzzles.length === 0 ? 0 : page * pageSize + 1}–
-                  {Math.min((page + 1) * pageSize, filteredPuzzles.length)} of{' '}
-                  {filteredPuzzles.length.toLocaleString()} puzzles
+                  Showing {activeTotalCount === 0 ? 0 : page * pageSize + 1}–
+                  {Math.min((page + 1) * pageSize, activeTotalCount)} of{' '}
+                  {activeTotalCount.toLocaleString()}{' '}
+                  {is4DGridMode ? '4D puzzles' : isMTGridMode ? 'MagicTile puzzles' : 'puzzles'}
                 </span>
                 <div className="pagination-controls">
                   <button

@@ -9,6 +9,10 @@ import {
 import { Compass, Disc, Hash, RefreshCw } from 'lucide-react';
 import { MagicTilePresetId } from '../puzzle/types';
 import {
+  computeScrambleMoveDurationMs,
+  SCRAMBLE_SOUND_MIN_INTERVAL_MS,
+} from '../puzzle/scrambleTiming';
+import {
   C2,
   MOBIUS_ID,
   MagicTileEngine,
@@ -116,11 +120,7 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
 
     const engineRef = useRef<MagicTileEngine>(new MagicTileEngine(presetId));
     const templateRef = useRef<CanonicalTileTemplate>(buildCanonicalTileTemplate(engineRef.current));
-    const coverRef = useRef<VisibleHyperTile[]>(
-      engineRef.current.preset.geometry === 'hyperbolic'
-        ? engineRef.current.buildHyperbolicCover(0.982, 240, 0, 0)
-        : engineRef.current.buildEuclideanCover(4),
-    );
+    const coverRef = useRef<VisibleHyperTile[]>(engineRef.current.buildCover(0.982, 240, 0, 0));
 
     const viewMobiusRef = useRef<Mobius>(MOBIUS_ID);
     const eucPanRef = useRef<{ x: number; y: number; scale: number }>({ x: 0, y: 0, scale: 1 });
@@ -246,10 +246,7 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
       const engine = new MagicTileEngine(presetId);
       engineRef.current = engine;
       templateRef.current = buildCanonicalTileTemplate(engine);
-      coverRef.current =
-        engine.preset.geometry === 'hyperbolic'
-          ? engine.buildHyperbolicCover(0.982, 240, 0, 0)
-          : engine.buildEuclideanCover(4);
+      coverRef.current = engine.buildCover(0.982, 240, 0, 0);
       viewMobiusRef.current = MOBIUS_ID;
       eucPanRef.current = { x: 0, y: 0, scale: 1 };
       panAnimRef.current = null;
@@ -380,7 +377,7 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
               coverRef.current,
               getCurrentOpts(),
             );
-            const nextFace = hit ? hit.tile.face : null;
+            const nextFace = hit ? hit.tile.quotientFace : null;
             if (nextFace !== hoveredFaceRef.current) {
               hoveredFaceRef.current = nextFace;
               dirtyRef.current = true;
@@ -408,15 +405,23 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
         const engine = engineRef.current;
         const diskRadius = Math.min(width, height) * 0.445;
 
-        if (engine.preset.geometry === 'hyperbolic') {
+        if (engine.curvature === -1) {
           // Exact Möbius hyperbolic drag translation!
           const shift: C2 = {
             re: (dx / diskRadius) * 0.92,
             im: (-dy / diskRadius) * 0.92,
           };
-          const tMob = mobiusTranslate(shift);
-          viewMobiusRef.current = mobiusMul(tMob, viewMobiusRef.current);
+          const tMob = mobiusTranslate(shift, -1);
+          viewMobiusRef.current = mobiusMul(tMob, viewMobiusRef.current, -1);
           maybeReanchorHyperbolic();
+        } else if (engine.curvature === 1) {
+          // Exact Spherical PSU(2) rotation drag!
+          const shift: C2 = {
+            re: (dx / diskRadius) * 1.15,
+            im: (-dy / diskRadius) * 1.15,
+          };
+          const tMob = mobiusTranslate(shift, 1);
+          viewMobiusRef.current = mobiusMul(tMob, viewMobiusRef.current, 1);
         } else {
           const unitPx = Math.min(width, height) * 0.165 * eucPanRef.current.scale;
           eucPanRef.current.x += dx / unitPx;
@@ -443,10 +448,12 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
             lastClickTime = 0;
             lastClickTileId = -1;
             const engine = engineRef.current;
-            if (engine.preset.geometry === 'hyperbolic') {
+            if (engine.curvature !== 0) {
+              const curv = engine.curvature as -1 | 1;
               const curCenter = mobiusApply(
-                mobiusMul(viewMobiusRef.current, cur.hitTile.mobius),
+                mobiusMul(viewMobiusRef.current, cur.hitTile.mobius, curv),
                 { re: 0, im: 0 },
+                curv,
               );
               panAnimRef.current = {
                 isHyp: true,
@@ -523,6 +530,7 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
 
       let rafId = 0;
       let prevTime = performance.now();
+      let lastScrambleSoundMs = 0;
 
       const tick = (now: number) => {
         rafId = requestAnimationFrame(tick);
@@ -538,13 +546,14 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
           const t = Math.min(1, pa.elapsedMs / pa.durationMs);
           const eased = easeInOutQuad(t);
           if (pa.isHyp) {
+            const curv: -1 | 1 = engine.curvature === 1 ? 1 : -1;
             const shift: C2 = {
               re: pa.targetShift.re * eased,
               im: pa.targetShift.im * eased,
             };
-            viewMobiusRef.current = mobiusMul(mobiusTranslate(shift), pa.startMob);
+            viewMobiusRef.current = mobiusMul(mobiusTranslate(shift, curv), pa.startMob, curv);
             if (t >= 1) {
-              maybeReanchorHyperbolic();
+              if (curv === -1) maybeReanchorHyperbolic();
               panAnimRef.current = null;
             }
           } else {
@@ -558,11 +567,16 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
           dirtyRef.current = true;
         }
 
-        // 2. Pop next queued MagicTile twist
-        if (!activeAnimRef.current && animQueueRef.current.length > 0) {
-          if (isAutoSolvingRef.current && isAutoSolvePausedRef.current) {
-            // stay paused
-          } else {
+        // 2 & 3. Pop and advance active MagicTile twist (with carry-over for constant-time long scrambles)
+        let activeTwist: { face: number; angle: number } | null = null;
+        let remainingDt = dtMs;
+        let stepSafety = 0;
+
+        while (stepSafety++ < 8) {
+          if (!activeAnimRef.current && animQueueRef.current.length > 0) {
+            if (isAutoSolvingRef.current && isAutoSolvePausedRef.current) {
+              break;
+            }
             const next = animQueueRef.current.shift()!;
             activeAnimRef.current = next;
             if (next.isScramble && next.scrambleIndex && next.scrambleTotal) {
@@ -580,22 +594,26 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
               });
             }
           }
-        }
 
-        // 3. Advance active twist animation
-        let activeTwist: { face: number; angle: number } | null = null;
-        const active = activeAnimRef.current;
-        if (active) {
+          const active = activeAnimRef.current;
+          if (!active) break;
+
           const speedMult = active.isAutoSolve || active.isScramble ? robotSpeedRef.current : 1;
           const paused = active.isAutoSolve && isAutoSolvePausedRef.current;
-          if (!paused) active.elapsedMs += dtMs * speedMult;
+          if (!paused) active.elapsedMs += remainingDt * speedMult;
 
           const p = Math.min(1, active.elapsedMs / Math.max(1, active.durationMs));
           const eased = active.isScramble ? easeInOutQuad(p) : easeOutCubic(p);
 
           if (!active.soundPlayed && p > 0.08) {
             active.soundPlayed = true;
-            if (!active.silent) soundEngine.playTurn(false);
+            if (
+              !active.silent &&
+              (!active.isScramble || now - lastScrambleSoundMs >= SCRAMBLE_SOUND_MIN_INTERVAL_MS)
+            ) {
+              if (active.isScramble) lastScrambleSoundMs = now;
+              soundEngine.playTurn(false);
+            }
           }
 
           activeTwist = {
@@ -605,6 +623,8 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
           dirtyRef.current = true;
 
           if (p >= 1) {
+            const overflowRealMs = Math.max(0, (active.elapsedMs - active.durationMs) / Math.max(0.25, speedMult));
+            const wasScramble = Boolean(active.isScramble);
             activeAnimRef.current = null;
             activeTwist = null;
             engine.applyMove(active.move);
@@ -630,7 +650,13 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
               cbRef.current.onRobotSolveProgress?.(null);
             }
             dirtyRef.current = true;
+
+            if (wasScramble && overflowRealMs > 0.5 && animQueueRef.current[0]?.isScramble) {
+              remainingDt = overflowRealMs;
+              continue;
+            }
           }
+          break;
         }
 
         // 4. Render Canvas2D only when dirty
@@ -680,12 +706,14 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
 
           const stepRad = (Math.PI * 2) / engine.p;
           const total = moves.length;
+          // Duration is at 1x speed since MagicTile loop multiplies elapsedMs by robotSpeedRef.current
+          const perMoveMs = computeScrambleMoveDurationMs(total, 1, { hasHands: false });
           moves.forEach((m, idx) => {
             animQueueRef.current.push({
               move: m,
               targetAngle: m.dir * stepRad,
               elapsedMs: 0,
-              durationMs: 115,
+              durationMs: perMoveMs,
               recordHistory: true,
               silent: false,
               isScramble: true,
@@ -834,10 +862,7 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
           viewMobiusRef.current = MOBIUS_ID;
           eucPanRef.current = { x: 0, y: 0, scale: 1 };
           panAnimRef.current = null;
-          coverRef.current =
-            engine.preset.geometry === 'hyperbolic'
-              ? engine.buildHyperbolicCover(0.982, 240, 0, 0)
-              : engine.buildEuclideanCover(4);
+          coverRef.current = engine.buildCover(0.982, 240, 0, 0);
           dirtyRef.current = true;
         },
 
@@ -910,10 +935,7 @@ export const MagicTileViewport = forwardRef<MagicTileControllerRef, MagicTileVie
               viewMobiusRef.current = MOBIUS_ID;
               eucPanRef.current = { x: 0, y: 0, scale: 1 };
               panAnimRef.current = null;
-              coverRef.current =
-                engine.preset.geometry === 'hyperbolic'
-                  ? engine.buildHyperbolicCover(0.982, 240, 0, 0)
-                  : engine.buildEuclideanCover(4);
+              coverRef.current = engine.buildCover(0.982, 240, 0, 0);
               dirtyRef.current = true;
             }}
             title="Recenter hyperbolic/torus view to Face 1"

@@ -1,4 +1,10 @@
-import { Hyper4DConfig } from './types';
+import { Hyper4DConfig, Prism4DBase } from './types';
+import {
+  buildCell120_4D,
+  buildCell24_4D,
+  buildDuoprism4D,
+  buildPolyhedralPrism4D,
+} from './hyper4dPolychora';
 
 export type Vec4 = [number, number, number, number];
 /** Row-major 4x4 matrix (length 16): element (r, c) is m[r * 4 + c] */
@@ -60,76 +66,222 @@ export interface Hyper4DMove {
 export interface Hyper4DPreset {
   id: string;
   name: string;
+  schlafli: string;
+  category: 'Regular Polychora' | 'Hypercuboids' | 'Polyhedral Prisms' | 'Duoprisms';
   subtitle: string;
   badge: string;
   config: Hyper4DConfig;
 }
 
-export const HYPER4D_PRESETS: Hyper4DPreset[] = [
-  {
-    id: 'tesseract-2',
-    name: '2⁴ Mini Tesseract',
-    subtitle: '2×2×2×2 · 8 cubic cells · 64 3D stickers',
-    badge: 'Best Starter',
-    config: { family: 'tesseract', n: 2 },
-  },
-  {
-    id: 'tesseract-3',
-    name: '3⁴ Magic Tesseract',
-    subtitle: '3×3×3×3 · Classic MC4D · 216 3D stickers',
-    badge: 'Iconic 4D',
-    config: { family: 'tesseract', n: 3 },
-  },
-  {
-    id: 'tesseract-4',
-    name: '4⁴ Hyper-Revenge',
-    subtitle: '4×4×4×4 · 8 cubic cells · 512 3D stickers',
-    badge: 'Deep 4D',
-    config: { family: 'tesseract', n: 4 },
-  },
-  {
-    id: 'tesseract-5',
-    name: '5⁴ Hyper-Professor',
-    subtitle: '5×5×5×5 · 8 cubic cells · 1,000 3D stickers',
-    badge: 'Extreme',
-    config: { family: 'tesseract', n: 5 },
-  },
-  {
-    id: 'domino-3332',
-    name: '3×3×3×2 Domino Tesseract',
-    subtitle: '4D Hypercuboid · 90° XYZ & 180° W turns',
-    badge: 'Hypercuboid',
-    config: { family: 'hypercuboid', dims: [3, 3, 3, 2] },
-  },
-  {
-    id: 'cuboid-2233',
-    name: '2×2×3×3 Dual Hypercuboid',
-    subtitle: 'Symmetric 4D cuboid · mixed 90°/180° planes',
-    badge: 'Hypercuboid',
-    config: { family: 'hypercuboid', dims: [2, 2, 3, 3] },
-  },
-  {
-    id: 'simplex-2',
-    name: '5-Cell Simplex (4D Pyraminx)',
-    subtitle: '5 tetrahedral cells · 120° 4D turns',
-    badge: 'Polychoron',
-    config: { family: 'simplex5', layers: 2 },
-  },
-  {
-    id: 'simplex-3',
-    name: 'Master 5-Cell (3-Layer)',
-    subtitle: '5 tetrahedral cells · deep 3-layer simplex',
-    badge: 'Polychoron',
-    config: { family: 'simplex5', layers: 3 },
-  },
-  {
-    id: 'orthoplex-16',
-    name: '16-Cell Orthoplex',
-    subtitle: '16 tetrahedral cells · 8 octahedral vertex caps',
-    badge: 'Tesseract Dual',
-    config: { family: 'orthoplex16', layers: 2 },
-  },
-];
+function buildCompleteMC4DCatalog(): Hyper4DPreset[] {
+  const items: Hyper4DPreset[] = [
+    // 1. Regular Polychora (ALL 5 twistable 4D Platonic polychora across slice depths!)
+    {
+      id: 'tesseract-2',
+      name: '2⁴ Mini Tesseract',
+      schlafli: '{4,3,3} (2)',
+      category: 'Regular Polychora',
+      subtitle: '2×2×2×2 · 8 cubic cells · 64 3D stickers',
+      badge: 'Starter',
+      config: { family: 'tesseract', n: 2 },
+    },
+    {
+      id: 'tesseract-3',
+      name: '3⁴ Magic Tesseract',
+      schlafli: '{4,3,3} (3)',
+      category: 'Regular Polychora',
+      subtitle: '3×3×3×3 · Classic MC4D · 216 3D stickers',
+      badge: 'Iconic 4D',
+      config: { family: 'tesseract', n: 3 },
+    },
+    {
+      id: 'tesseract-4',
+      name: '4⁴ Hyper-Revenge',
+      schlafli: '{4,3,3} (4)',
+      category: 'Regular Polychora',
+      subtitle: '4×4×4×4 · 8 cubic cells · 512 3D stickers',
+      badge: 'Deep 4D',
+      config: { family: 'tesseract', n: 4 },
+    },
+    {
+      id: 'tesseract-5',
+      name: '5⁴ Hyper-Professor',
+      schlafli: '{4,3,3} (5)',
+      category: 'Regular Polychora',
+      subtitle: '5×5×5×5 · 8 cubic cells · 1,000 3D stickers',
+      badge: 'Extreme',
+      config: { family: 'tesseract', n: 5 },
+    },
+    {
+      id: 'simplex-2',
+      name: '5-Cell Simplex (2-Layer)',
+      schlafli: '{3,3,3} (2)',
+      category: 'Regular Polychora',
+      subtitle: '4D Pyraminx · 5 tetrahedral cells · 120° turns',
+      badge: 'Simplex',
+      config: { family: 'simplex5', layers: 2 },
+    },
+    {
+      id: 'simplex-3',
+      name: 'Master 5-Cell (3-Layer)',
+      schlafli: '{3,3,3} (3)',
+      category: 'Regular Polychora',
+      subtitle: '5 tetrahedral cells · 3-layer simplex',
+      badge: 'Simplex',
+      config: { family: 'simplex5', layers: 3 },
+    },
+    {
+      id: 'simplex-4',
+      name: 'Professor 5-Cell (4-Layer)',
+      schlafli: '{3,3,3} (4)',
+      category: 'Regular Polychora',
+      subtitle: '5 tetrahedral cells · 4-layer deep simplex',
+      badge: 'Simplex',
+      config: { family: 'simplex5', layers: 4 },
+    },
+    {
+      id: 'orthoplex-16-2',
+      name: '16-Cell Orthoplex (2-Layer)',
+      schlafli: '{3,3,4} (2)',
+      category: 'Regular Polychora',
+      subtitle: 'Tesseract dual · 16 tetrahedral cells · 8 vertex caps',
+      badge: '16-Cell',
+      config: { family: 'orthoplex16', layers: 2 },
+    },
+    {
+      id: 'orthoplex-16-3',
+      name: '16-Cell Orthoplex (3-Layer)',
+      schlafli: '{3,3,4} (3)',
+      category: 'Regular Polychora',
+      subtitle: '16 tetrahedral cells · deep 3-layer orthoplex',
+      badge: '16-Cell',
+      config: { family: 'orthoplex16', layers: 3 },
+    },
+    {
+      id: 'cell24-2',
+      name: '24-Cell {3,4,3}',
+      schlafli: '{3,4,3} (2)',
+      category: 'Regular Polychora',
+      subtitle: 'Uniquely 4D self-dual · 24 regular octahedral cells',
+      badge: '24-Cell',
+      config: { family: 'cell24', layers: 2 },
+    },
+    {
+      id: 'cell24-3',
+      name: 'Deep 24-Cell {3,4,3}',
+      schlafli: '{3,4,3} (3)',
+      category: 'Regular Polychora',
+      subtitle: '24 octahedral cells · deep-cut F4 symmetry',
+      badge: '24-Cell',
+      config: { family: 'cell24', layers: 3 },
+    },
+    {
+      id: 'cell120',
+      name: '120-Cell {5,3,3} (Magic120Cell)',
+      schlafli: '{5,3,3}',
+      category: 'Regular Polychora',
+      subtitle: '4D Hypermegaminx · 120 dodecahedral cells · 72° turns',
+      badge: '120-Cell',
+      config: { family: 'cell120' },
+    },
+  ];
+
+  // 2. 4D Hypercuboids (all canonical A×B×C×D combinations)
+  const cuboidSpecs: [string, [number, number, number, number], string][] = [
+    ['1×3×3×3 Flat Tesseract', [1, 3, 3, 3], '3D-in-4D'],
+    ['2×2×2×3 Tower Tesseract', [2, 2, 2, 3], 'Hypercuboid'],
+    ['2×2×2×4 Tall Hypercuboid', [2, 2, 2, 4], 'Hypercuboid'],
+    ['2×2×3×3 Dual Hypercuboid', [2, 2, 3, 3], 'Hypercuboid'],
+    ['2×2×3×4 Brick Hypercuboid', [2, 2, 3, 4], 'Hypercuboid'],
+    ['2×2×4×4 Double-4 Hypercuboid', [2, 2, 4, 4], 'Hypercuboid'],
+    ['3×3×3×2 Domino Tesseract', [3, 3, 3, 2], 'Domino 4D'],
+    ['2×3×3×4 Extended Hypercuboid', [2, 3, 3, 4], 'Hypercuboid'],
+    ['3×3×3×4 Hyper-3334', [3, 3, 3, 4], 'Hypercuboid'],
+    ['3×3×4×4 Dual-34 Hypercuboid', [3, 3, 4, 4], 'Hypercuboid'],
+    ['4×4×4×2 Flat-4 Hypercuboid', [4, 4, 4, 2], 'Hypercuboid'],
+    ['4×4×4×3 Almost-4⁴', [4, 4, 4, 3], 'Hypercuboid'],
+    ['1×2×2×2 Flat Mini 4D', [1, 2, 2, 2], 'Starter'],
+    ['1×2×3×4 Rainbow Hyper-Plate', [1, 2, 3, 4], 'Hypercuboid'],
+    ['2×3×4×4 Asymmetric 4D', [2, 3, 4, 4], 'Hypercuboid'],
+    ['3×3×2×4 Asymmetric Domino', [3, 3, 2, 4], 'Hypercuboid'],
+  ];
+  for (const [name, dims, badge] of cuboidSpecs) {
+    items.push({
+      id: `cuboid-${dims.join('x')}`,
+      name,
+      schlafli: `${dims.join('×')}`,
+      category: 'Hypercuboids',
+      subtitle: `4D Hypercuboid · 8 cells · mixed 90°/180° turns`,
+      badge,
+      config: { family: 'hypercuboid', dims },
+    });
+  }
+
+  // 3. 4D Polyhedral Prisms ({p,q} × {}) — Tetrahedral, Octahedral, Dodecahedral (Megaminx), Icosahedral!
+  const prismSpecs: [Prism4DBase, string, string, number, number][] = [
+    ['tetra', 'Tetrahedral Prism', '{3,3}×{}', 2, 2],
+    ['tetra', 'Tetrahedral Prism', '{3,3}×{}', 2, 3],
+    ['tetra', 'Tetrahedral Prism', '{3,3}×{}', 3, 2],
+    ['tetra', 'Tetrahedral Prism', '{3,3}×{}', 3, 3],
+    ['tetra', 'Tetrahedral Prism', '{3,3}×{}', 3, 4],
+    ['octa', 'Octahedral Prism', '{3,4}×{}', 2, 2],
+    ['octa', 'Octahedral Prism', '{3,4}×{}', 2, 3],
+    ['octa', 'Octahedral Prism', '{3,4}×{}', 3, 2],
+    ['octa', 'Octahedral Prism', '{3,4}×{}', 3, 3],
+    ['dodec', 'Megaminx Prism (Dodecahedral)', '{5,3}×{}', 2, 2],
+    ['dodec', 'Megaminx Prism (Dodecahedral)', '{5,3}×{}', 2, 3],
+    ['dodec', 'Megaminx Prism (Dodecahedral)', '{5,3}×{}', 2, 4],
+    ['dodec', 'Deep Megaminx Prism', '{5,3}×{}', 3, 2],
+    ['icosa', 'Icosahedral Prism', '{3,5}×{}', 2, 2],
+    ['icosa', 'Icosahedral Prism', '{3,5}×{}', 2, 3],
+    ['icosa', 'Icosahedral Prism', '{3,5}×{}', 3, 2],
+  ];
+  for (const [base, label, schlafli, layers, wLayers] of prismSpecs) {
+    items.push({
+      id: `prism4d-${base}-${layers}x${wLayers}`,
+      name: `${label} (${layers}×${wLayers})`,
+      schlafli: `${schlafli} (${layers}×${wLayers})`,
+      category: 'Polyhedral Prisms',
+      subtitle: `4D extruded ${schlafli} · ${layers}-layer base × ${wLayers} W-layers`,
+      badge: '4D Prism',
+      config: { family: 'prism4d', prismBase: base, layers, prismWLayers: wLayers },
+    });
+  }
+
+  // 4. ALL MagicCube4D Duoprisms {p} × {q} for 3 ≤ p ≤ q ≤ 10 (plus 3-layer editions for classics!)
+  for (let p = 3; p <= 10; p++) {
+    for (let q = p; q <= 10; q++) {
+      items.push({
+        id: `duo-${p}x${q}-2`,
+        name: `{${p}}×{${q}} Duoprism`,
+        schlafli: `{${p}}×{${q}}`,
+        category: 'Duoprisms',
+        subtitle: `4D ${p}-gon × ${q}-gon duoprism · ${p + q} prism cells`,
+        badge: p === q ? 'Symmetric' : 'Duoprism',
+        config: { family: 'duoprism', duoP: p, duoQ: q, layers: 2 },
+      });
+    }
+  }
+  // Also add 3-layer deep versions of the most iconic duoprisms (3..7) -> total catalog > 100+ puzzles!
+  const classic3LayerDuos: [number, number][] = [
+    [3, 3], [3, 4], [3, 5], [3, 6], [4, 4], [4, 5], [4, 6], [5, 5], [5, 6], [6, 6], [5, 7], [6, 8],
+  ];
+  for (const [p, q] of classic3LayerDuos) {
+    items.push({
+      id: `duo-${p}x${q}-3`,
+      name: `{${p}}×{${q}} Duoprism (3-Layer)`,
+      schlafli: `{${p}}×{${q}} (3)`,
+      category: 'Duoprisms',
+      subtitle: `Deep 3-layer ${p}-gon × ${q}-gon duoprism · ${p + q} prism cells`,
+      badge: '3-Layer',
+      config: { family: 'duoprism', duoP: p, duoQ: q, layers: 3 },
+    });
+  }
+
+  return items;
+}
+
+export const HYPER4D_PRESETS: Hyper4DPreset[] = buildCompleteMC4DCatalog();
 
 // ============================================================================
 // 4D Linear Algebra Helpers (SO(4))
@@ -789,7 +941,7 @@ function buildSimplex5Cell4D(layersInput: number): {
   axes: Hyper4DAxis[];
   stickers: Hyper4DSticker[];
 } {
-  const L = Math.max(2, Math.min(3, Math.round(layersInput)));
+  const L = Math.max(2, Math.min(4, Math.round(layersInput)));
   const invSqrt5 = 1 / Math.sqrt(5);
   // 5 regular 4-simplex vertices on the unit 3-sphere (all pairwise dot products = -1/4)
   // Vertex 4 sits at +W so its opposite cell 4 has normal -W (sitting right in the inner center!)
@@ -927,7 +1079,7 @@ function buildOrthoplex16Cell4D(layersInput: number): {
   axes: Hyper4DAxis[];
   stickers: Hyper4DSticker[];
 } {
-  const L = Math.max(2, Math.min(3, Math.round(layersInput)));
+  const L = Math.max(2, Math.min(4, Math.round(layersInput)));
   const R = 1.78;
   // Cut thresholds along each coordinate axis (±0.5*R for 2-layer tips+core; ±1/3*R, ±2/3*R for 3-layer)
   const posCuts = L === 2 ? [0.5 * R] : [(1 / 3) * R, (2 / 3) * R];
@@ -1082,8 +1234,20 @@ export class Hyper4DEngine {
       built = buildHypercuboid4D(config.dims ?? [3, 3, 3, 2]);
     } else if (config.family === 'simplex5') {
       built = buildSimplex5Cell4D(config.layers ?? 2);
-    } else {
+    } else if (config.family === 'orthoplex16') {
       built = buildOrthoplex16Cell4D(config.layers ?? 2);
+    } else if (config.family === 'cell24') {
+      built = buildCell24_4D(config.layers ?? 2);
+    } else if (config.family === 'cell120') {
+      built = buildCell120_4D();
+    } else if (config.family === 'prism4d') {
+      built = buildPolyhedralPrism4D(
+        config.prismBase ?? 'tetra',
+        config.layers ?? 2,
+        config.prismWLayers ?? 2,
+      );
+    } else {
+      built = buildDuoprism4D(config.duoP ?? 5, config.duoQ ?? 4, config.layers ?? 2);
     }
     this.name = built.name;
     this.subtitle = built.subtitle;
@@ -1246,22 +1410,40 @@ export class Hyper4DEngine {
   }
 
   /**
-   * Deep, well-distributed 4D scrambler covering every axis, layer, and 2D rotation plane!
+   * Complexity-scaled, well-distributed 4D scrambler covering every axis, layer, and 2D rotation plane!
    */
   generateScramble(customCount?: number): Hyper4DMove[] {
+    // Count actual movable slices and average 2D rotation planes across all 4D axes
+    let movableSlices = 0;
+    let totalPlanes = 0;
+    for (let a = 0; a < this.axes.length; a++) {
+      const axis = this.axes[a];
+      totalPlanes += axis.planes.length;
+      const numLayers = axis.cuts.length + 1;
+      for (let l = 0; l < numLayers; l++) {
+        if (numLayers === 2 && l === 1 && this.config.family === 'tesseract') continue;
+        if (
+          (this.config.family === 'cell24' || this.config.family === 'cell120') &&
+          l === 1 &&
+          numLayers === 3
+        ) {
+          continue;
+        }
+        if (
+          (this.config.family === 'duoprism' || this.config.family === 'prism4d') &&
+          numLayers === 2 &&
+          l === 0 &&
+          axis.cuts[0] > 0.05
+        ) {
+          continue;
+        }
+        movableSlices++;
+      }
+    }
+    const avgPlanes = totalPlanes / Math.max(1, this.axes.length);
     const count =
       customCount ??
-      (this.config.family === 'tesseract'
-        ? this.config.n === 2
-          ? 18
-          : this.config.n === 3
-            ? 28
-            : this.config.n === 4
-              ? 36
-              : 44
-        : this.config.family === 'simplex5'
-          ? 22
-          : 26);
+      Math.min(180, Math.max(24, Math.round(14 + movableSlices * 2.6 + avgPlanes * 3)));
 
     const moves: Hyper4DMove[] = [];
     const axisUsage = new Array<number>(this.axes.length).fill(0);
@@ -1281,8 +1463,23 @@ export class Hyper4DEngine {
         const axis = this.axes[a];
         const numLayers = axis.cuts.length + 1;
         for (let l = 0; l < numLayers; l++) {
-          // On a 2-layer axis, only need one half (or either side); avoid spinning empty layers
+          // On a 2-layer tesseract axis, only need one half; on shallow-cut polychora/duoprisms, prefer outer caps!
           if (numLayers === 2 && l === 1 && this.config.family === 'tesseract') continue;
+          if (
+            (this.config.family === 'cell24' || this.config.family === 'cell120') &&
+            l === 1 &&
+            numLayers === 3
+          ) {
+            continue; // skip huge equatorial belt; twist the 24 / 120 outer cells!
+          }
+          if (
+            (this.config.family === 'duoprism' || this.config.family === 'prism4d') &&
+            numLayers === 2 &&
+            l === 0 &&
+            axis.cuts[0] > 0.05
+          ) {
+            continue; // skip bulk body on odd-sided duoprism/tetra; twist the outer cap!
+          }
           const key = `${a}:${l}`;
           const lUse = layerUsage.get(key) ?? 0;
           const w = 1 / (1 + axisUsage[a] * 0.8 + lUse * 1.1);

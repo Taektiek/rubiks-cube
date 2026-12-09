@@ -142,7 +142,7 @@ export class NxNEngine {
   readonly cubieSpan: number;
 
   constructor(size: number) {
-    this.size = Math.max(2, Math.min(10, Math.round(size)));
+    this.size = Math.max(2, Math.min(32, Math.round(size)));
     // Total cube width is 2.0 (spanning [-1, 1])
     this.cubieSpan = 2.0 / this.size;
     this.reset();
@@ -347,38 +347,50 @@ export class NxNEngine {
   }
 
   generateScramble(length?: number): PuzzleMove[] {
-    // Deep WCA-caliber scramble length scaling with cube order
+    // Complexity-scaled WCA+ scramble length ensuring every slice on 2x2..32x32 gets deeply mixed
     const defaultCount =
       this.size === 2
-        ? 18
+        ? 22
         : this.size === 3
-          ? 28
+          ? 32
           : this.size === 4
-            ? 44
-            : Math.min(90, 20 + this.size * 8);
+            ? 54
+            : this.size === 5
+              ? 76
+              : Math.min(360, Math.round(16 + this.size * 10.5));
     const moveCount = length ?? defaultCount;
+    const phase1End = Math.round(moveCount * 0.55);
     const axes: Axis[] = ['x', 'y', 'z'];
     const moves: PuzzleMove[] = [];
 
-    // Track per-(axis,layer) usage so every slice (including inner slices on 4x4+) gets thoroughly mixed
+    // Track per-(axis,layer) usage so every slice (including all 96 slices on 32x32x32!) gets balanced coverage
     const layerUsage = new Map<string, number>();
     let lastAxis: Axis | null = null;
     const usedLayersOnLastAxis = new Set<number>();
 
     for (let i = 0; i < moveCount; i++) {
-      // Switch axis ~82% of the time; if staying on same axis, never repeat an already-turned layer in this run
-      const candidateAxes: Axis[] =
-        lastAxis !== null && Math.random() < 0.82
-          ? axes.filter((a) => a !== lastAxis)
-          : axes;
+      const phaseLabel =
+        this.size >= 4
+          ? i < phase1End
+            ? 'Phase 1/2 · Slice Coverage'
+            : 'Phase 2/2 · Deep Mixing'
+          : undefined;
+
+      // Never allow all N layers of an axis consecutively (that would emulate a whole-cube rotation)
+      const mustSwitchAxis =
+        lastAxis !== null &&
+        (usedLayersOnLastAxis.size >= Math.max(1, this.size - 1) || Math.random() < 0.8);
+      const candidateAxes: Axis[] = mustSwitchAxis
+        ? axes.filter((a) => a !== lastAxis)
+        : axes;
 
       const candidates: { axis: Axis; layer: number; weight: number }[] = [];
       for (const axis of candidateAxes) {
         for (let layer = 0; layer < this.size; layer++) {
           if (axis === lastAxis && usedLayersOnLastAxis.has(layer)) continue;
           const used = layerUsage.get(`${axis}:${layer}`) ?? 0;
-          // Strongly favor least-used slices so inner layers get equal scramble coverage
-          const weight = 1 / (1 + used * 0.85);
+          // Strongly favor untouched/least-used slices so no stripe is left unscrambled
+          const weight = 1 / (1 + used * 1.45);
           candidates.push({ axis, layer, weight });
         }
       }
@@ -404,7 +416,7 @@ export class NxNEngine {
       const stepChoices = [-1, 1, -1, 1, 2];
       const steps = stepChoices[Math.floor(Math.random() * stepChoices.length)];
       const notation = formatNxNNotation(this.size, chosen.axis, chosen.layer, steps);
-      moves.push({ axis: chosen.axis, layer: chosen.layer, steps, notation });
+      moves.push({ axis: chosen.axis, layer: chosen.layer, steps, notation, phaseLabel });
 
       const key = `${chosen.axis}:${chosen.layer}`;
       layerUsage.set(key, (layerUsage.get(key) ?? 0) + 1);

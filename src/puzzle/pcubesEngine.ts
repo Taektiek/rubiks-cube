@@ -793,6 +793,33 @@ export class PCubesEngine {
    * in a matching solved color patch.
    */
   isSolved(): boolean {
+    // Mono-color shape-mod puzzles (e.g. Mirror Bump / Ghost Cube): verify exact 3D shape alignment
+    // modulo global rigid anchor transform so shapeshifted states never falsely report Solved!
+    const uniqueColors = new Set<string>();
+    for (const part of this.parts) {
+      for (const face of part.faces) {
+        if (face.color) uniqueColors.add(face.color);
+      }
+      if (uniqueColors.size > 1) break;
+    }
+    if (uniqueColors.size === 1 && this.parts.length > 1) {
+      const anchor = this.parts[0];
+      const invAnchor = anchor.worldMatrix.clone().invert();
+      const rel = new THREE.Matrix4();
+      for (let i = 1; i < this.parts.length; i++) {
+        rel.multiplyMatrices(invAnchor, this.parts[i].worldMatrix);
+        const e = rel.elements;
+        // Compare against 4x4 identity matrix
+        if (
+          Math.abs(e[0] - 1) > 0.04 || Math.abs(e[5] - 1) > 0.04 || Math.abs(e[10] - 1) > 0.04 ||
+          Math.abs(e[12]) > 0.04 || Math.abs(e[13]) > 0.04 || Math.abs(e[14]) > 0.04
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
     const normalMat = new THREE.Matrix3();
     const worldNorm = new THREE.Vector3();
 
@@ -878,12 +905,17 @@ export class PCubesEngine {
   }
 
   /**
-   * Deep, adaptive 2-phase universal pCubes scrambler:
-   *  - Scales move count cleanly to puzzle complexity (28 moves for small cubes up to 64 for Megaminx / big polyhedra).
-   *  - Phase 1 (~75% of moves): Least-used-axis coverage + anti-backtrack + non-bandaging preference
-   *    (keeps maximum axes open so every face/slice around the entire puzzle gets deeply scrambled!).
-   *  - Phase 2 (~25% of moves): Allows/prefers jumbling and shapeshifting angles for puzzles with
-   *    non-orthogonal/half-turn cuts so the final state is genuinely mixed and shapeshifted.
+   * Complexity-scaled, blocking-aware universal multi-phase pCubes scrambler:
+   *  - Computes true puzzle complexity from movable layers, enabled axes, and piece count
+   *    (30 moves for small 2x2/Skewb up to 140 for deep polyhedra and 340 for 32x32x32 cuboids).
+   *  - Dynamically probes whether turns can block/bandage other axes (jumbling, shapeshifting
+   *    cuboids, bandaged cubes, Bagua/Mixup/Helicopter/Crazy puzzles).
+   *  - Blocking/Jumbling puzzles automatically run 3 structured phases:
+   *      Phase 1/3 · Open Mixing:    Maximizes open axes so every face/slice mixes deeply first.
+   *      Phase 2/3 · Split Cycles:   Deliberate [block/jumble -> twist open axes -> unblock/realign]
+   *                                  cycles + automatic unblock recovery if mobility drops.
+   *      Phase 3/3 · Shapeshift:     High-entropy jumbling & shapeshifting finale.
+   *  - Non-blocking puzzles run fast 2-phase stratified full-coverage + deep cross-axis mixing.
    */
   generateScramble(customCount?: number): PCubesMove[] {
     const sim = this.clone();
@@ -891,38 +923,23 @@ export class PCubesEngine {
     const nAxes = Math.max(1, sim.axes.length);
     const nParts = sim.parts.length;
 
-    const targetCount =
-      customCount ??
-      Math.min(64, Math.max(28, Math.round(18 + nAxes * 2.8 + Math.sqrt(nParts) * 1.8)));
-    const phase1Count = Math.round(targetCount * 0.76);
-    const useLookahead = nParts <= 180 && nAxes <= 14;
-
-    const axisUsage = new Array<number>(nAxes).fill(0);
-    const layerKeyUsage = new Map<string, number>();
-    let lastAxis = -1;
-    let lastMaskKey = '';
-
-    const countOpenAxes = (eng: PCubesEngine): number => {
-      let open = 0;
-      for (let a = 0; a < eng.axes.length; a++) {
-        if (!eng.axes[a].enabled) continue;
-        eng.ensureAxisCache(a);
-        const cache = eng.partPosCache[a];
-        const tried = new Set<number>();
-        for (let p = 0; p < cache.length; p++) {
-          const l0 = cache[p].iFrom;
-          if (tried.has(l0)) continue;
-          tried.add(l0);
-          if (eng.checkTurnFromPart(a, p).allowed) {
-            open++;
-            break;
-          }
-        }
+    // Count actual movable non-fixed layers across all enabled axes
+    let movableLayers = 0;
+    for (let a = 0; a < sim.axes.length; a++) {
+      const ax = sim.axes[a];
+      if (!ax.enabled) continue;
+      let nonFixed = 0;
+      for (const l of ax.layers) {
+        if (!l.fixed) nonFixed++;
       }
-      return open;
-    };
+      movableLayers += Math.max(1, nonFixed);
+    }
 
-    const collectLegalTurns = (eng: PCubesEngine, excludeAxis: number): { check: PCubesTurnCheck; key: string }[] => {
+    const collectLegalTurns = (
+      eng: PCubesEngine,
+      excludeAxis: number,
+      excludeMaskKey: string,
+    ): { check: PCubesTurnCheck; key: string }[] => {
       const out: { check: PCubesTurnCheck; key: string }[] = [];
       const seen = new Set<string>();
 
@@ -940,7 +957,7 @@ export class PCubesEngine {
           const chk = eng.checkTurnFromPart(a, pIdx);
           if (!chk.allowed) continue;
           const maskKey = `${a}:${chk.layersMask.map((b) => (b ? '1' : '0')).join('')}`;
-          if (seen.has(maskKey) || maskKey === lastMaskKey) continue;
+          if (seen.has(maskKey) || maskKey === excludeMaskKey) continue;
           seen.add(maskKey);
           out.push({ check: chk, key: maskKey });
         }
@@ -948,106 +965,401 @@ export class PCubesEngine {
       return out;
     };
 
-    for (let step = 0; step < targetCount; step++) {
-      const isPhase2 = step >= phase1Count;
-      const phaseLabel = isPhase2 ? 'Phase 2/2 · Jumbling' : 'Phase 1/2 · Mixing';
+    const countOpenAxesAndTurns = (eng: PCubesEngine): { openAxes: number; openTurns: number } => {
+      let openAxes = 0;
+      let openTurns = 0;
+      for (let a = 0; a < eng.axes.length; a++) {
+        if (!eng.axes[a].enabled) continue;
+        eng.ensureAxisCache(a);
+        const cache = eng.partPosCache[a];
+        const tried = new Set<number>();
+        let axisHasOpen = false;
+        for (let p = 0; p < cache.length; p++) {
+          const l0 = cache[p].iFrom;
+          if (tried.has(l0)) continue;
+          tried.add(l0);
+          if (eng.checkTurnFromPart(a, p).allowed) {
+            openTurns++;
+            axisHasOpen = true;
+          }
+        }
+        if (axisHasOpen) openAxes++;
+      }
+      return { openAxes, openTurns };
+    };
 
-      let turns = collectLegalTurns(sim, nAxes > 1 ? lastAxis : -1);
+    const initialMobility = countOpenAxesAndTurns(sim);
+    const initialTurns = collectLegalTurns(sim, -1, '');
+
+    // Per-axis round-robin probe to detect whether ANY axis has blocking/bandaging/jumbling turns
+    let hasBlocking = false;
+    let hasCleanAngles = false;
+    if (nAxes >= 2 && initialTurns.length > 0) {
+      const perAxis = new Map<number, { check: PCubesTurnCheck; key: string }[]>();
+      for (const item of initialTurns) {
+        let list = perAxis.get(item.check.axisIdx);
+        if (!list) {
+          list = [];
+          perAxis.set(item.check.axisIdx, list);
+        }
+        list.push(item);
+      }
+      const probeTurns: { check: PCubesTurnCheck; key: string }[] = [];
+      const maxPerAxis = nParts > 400 ? 1 : 2;
+      for (const list of perAxis.values()) {
+        if (list.length > 0) probeTurns.push(list[0]);
+        if (maxPerAxis >= 2 && list.length > 2) probeTurns.push(list[Math.floor(list.length / 2)]);
+        if (probeTurns.length >= 12) break;
+      }
+
+      for (const item of probeTurns) {
+        const angles = item.check.validAngles;
+        const sampleAngles =
+          angles.length <= 3
+            ? angles
+            : [angles[0], angles[Math.floor(angles.length / 2)], angles[angles.length - 1]];
+        for (const ang of sampleAngles) {
+          const probe = sim.clone();
+          if (!probe.applyTurn(item.check.axisIdx, item.check.layersMask, ang)) continue;
+          const mob = countOpenAxesAndTurns(probe);
+          if (mob.openTurns < initialMobility.openTurns || mob.openAxes < initialMobility.openAxes) {
+            hasBlocking = true;
+          } else {
+            hasCleanAngles = true;
+          }
+        }
+        if (hasBlocking && hasCleanAngles) break;
+      }
+    }
+
+    // Complexity-based target move count
+    const effectiveDOF = Math.max(movableLayers, nAxes * 2);
+    const autoTarget =
+      nParts > 300
+        ? Math.min(340, Math.max(76, Math.round(24 + movableLayers * 3.4)))
+        : Math.min(
+            140,
+            Math.max(
+              30,
+              Math.round(18 + effectiveDOF * 2.5 + Math.sqrt(nParts) * 1.4 + (hasBlocking ? 10 : 0)),
+            ),
+          );
+    const targetCount = customCount ?? autoTarget;
+
+    // Lookahead budget scales safely with part count so even giant shapeshift cuboids stay fast
+    const canLookahead = hasBlocking && nParts <= 1800 && nAxes <= 16;
+    const lookaheadCandidateCap = nParts <= 160 ? 10 : nParts <= 500 ? 6 : 4;
+
+    const axisUsage = new Array<number>(nAxes).fill(0);
+    const layerKeyUsage = new Map<string, number>();
+    let lastAxis = -1;
+    let prevAxis = -1;
+    let lastMaskKey = '';
+    let lastAngle = 0;
+
+    const commitMove = (
+      check: PCubesTurnCheck,
+      key: string,
+      angle: number,
+      phaseLabel: string,
+    ): boolean => {
+      const applied = sim.applyTurn(check.axisIdx, check.layersMask, angle);
+      if (!applied) return false;
+      moves.push({ ...applied, phaseLabel });
+      axisUsage[check.axisIdx]++;
+      layerKeyUsage.set(key, (layerKeyUsage.get(key) ?? 0) + 1);
+      prevAxis = lastAxis;
+      lastAxis = check.axisIdx;
+      lastMaskKey = key;
+      lastAngle = angle;
+      return true;
+    };
+
+    const pickWeighted = <T extends { weight: number }>(items: T[]): T => {
+      const totalW = items.reduce((s, c) => s + c.weight, 0);
+      let r = Math.random() * totalW;
+      for (const c of items) {
+        r -= c.weight;
+        if (r <= 0) return c;
+      }
+      return items[items.length - 1];
+    };
+
+    const sampleAnglesFor = (angles: number[]): number[] => {
+      if (angles.length <= 4) return angles;
+      return [
+        angles[0],
+        angles[1],
+        angles[Math.floor(angles.length / 2)],
+        angles[angles.length - 1],
+      ];
+    };
+
+    const pickBestUnblockMove = (phaseLabel: string): boolean => {
+      const allTurns = collectLegalTurns(sim, -1, '');
+      if (allTurns.length === 0) return false;
+      const curMob = countOpenAxesAndTurns(sim);
+      let best: { check: PCubesTurnCheck; key: string; angle: number; score: number } | null = null;
+
+      // Prioritize testing the last-turned axis first (realigning it usually unblocks everything!)
+      allTurns.sort((a, b) => {
+        const aLast = a.check.axisIdx === lastAxis ? -10 : 0;
+        const bLast = b.check.axisIdx === lastAxis ? -10 : 0;
+        return aLast - bLast;
+      });
+
+      const limit = Math.min(allTurns.length, lookaheadCandidateCap + 4);
+      for (let i = 0; i < limit; i++) {
+        const item = allTurns[i];
+        for (const ang of sampleAnglesFor(item.check.validAngles)) {
+          // Avoid undoing immediately unless it actually increases mobility
+          const probe = sim.clone();
+          if (!probe.applyTurn(item.check.axisIdx, item.check.layersMask, ang)) continue;
+          const mob = countOpenAxesAndTurns(probe);
+          const gain = (mob.openAxes - curMob.openAxes) * 8 + (mob.openTurns - curMob.openTurns);
+          if (gain > 0 && (!best || gain > best.score)) {
+            best = { check: item.check, key: item.key, angle: ang, score: gain };
+          }
+        }
+      }
+
+      if (best) {
+        return commitMove(best.check, best.key, best.angle, phaseLabel);
+      }
+      return false;
+    };
+
+    // ========================================================================
+    // BRANCH A: BLOCKING / BANDAGING / JUMBLING PUZZLE -> 3-PHASE SCRAMBLER
+    // ========================================================================
+    if (hasBlocking && canLookahead) {
+      const phase1Target = Math.round(targetCount * 0.42);
+      const phase2Target = Math.round(targetCount * 0.80);
+
+      // Phase 1/3: Open Mixing (maximize open axes so every face/slice scrambles deeply before bandaging!)
+      while (moves.length < phase1Target) {
+        const curMob = countOpenAxesAndTurns(sim);
+        if (curMob.openAxes <= Math.max(1, Math.floor(initialMobility.openAxes * 0.45))) {
+          if (pickBestUnblockMove('Phase 1/3 · Unblocking')) continue;
+        }
+
+        let turns = collectLegalTurns(sim, nAxes > 1 ? lastAxis : -1, lastMaskKey);
+        if (turns.length === 0) turns = collectLegalTurns(sim, -1, lastMaskKey);
+        if (turns.length === 0) break;
+
+        turns.sort((a, b) => {
+          const ua = axisUsage[a.check.axisIdx] * 2.2 + (layerKeyUsage.get(a.key) ?? 0);
+          const ub = axisUsage[b.check.axisIdx] * 2.2 + (layerKeyUsage.get(b.key) ?? 0);
+          const penA = a.check.axisIdx === prevAxis ? 1.5 : 0;
+          const penB = b.check.axisIdx === prevAxis ? 1.5 : 0;
+          return ua + penA - (ub + penB) + (Math.random() - 0.5) * 1.2;
+        });
+
+        const scored: { check: PCubesTurnCheck; key: string; angle: number; weight: number }[] = [];
+        for (const item of turns.slice(0, lookaheadCandidateCap)) {
+          const cov = 1 / (1 + axisUsage[item.check.axisIdx] * 0.8 + (layerKeyUsage.get(item.key) ?? 0) * 1.1);
+          for (const ang of sampleAnglesFor(item.check.validAngles)) {
+            const probe = sim.clone();
+            if (!probe.applyTurn(item.check.axisIdx, item.check.layersMask, ang)) continue;
+            const mob = countOpenAxesAndTurns(probe);
+            const openRatio = mob.openTurns / Math.max(1, initialMobility.openTurns);
+            // Strongly reward moves that preserve full mobility in Phase 1
+            const mobilityFactor =
+              openRatio >= 0.92 ? 4.0 : openRatio >= 0.65 ? 1.4 : mob.openAxes <= 1 ? 0.01 : 0.12;
+            scored.push({ check: item.check, key: item.key, angle: ang, weight: cov * mobilityFactor });
+          }
+        }
+        if (scored.length === 0) break;
+        const chosen = pickWeighted(scored);
+        commitMove(chosen.check, chosen.key, chosen.angle, 'Phase 1/3 · Open Mixing');
+      }
+
+      // Phase 2/3: Controlled Split & Unblock Cycles (block/jumble -> turn open axes -> realign/unblock!)
+      let safety = 0;
+      while (moves.length < phase2Target && safety++ < targetCount * 2) {
+        const curMob = countOpenAxesAndTurns(sim);
+        // If currently heavily blocked, unblock first so we can start a fresh cycle on a new axis
+        if (curMob.openAxes <= Math.max(1, Math.floor(initialMobility.openAxes * 0.45))) {
+          if (pickBestUnblockMove('Phase 2/3 · Split & Unblock')) continue;
+        }
+
+        // Step 2a: Find a blocking/jumbling turn that still leaves >= 1 intersecting axis open!
+        let turns = collectLegalTurns(sim, nAxes > 1 ? lastAxis : -1, lastMaskKey);
+        if (turns.length === 0) turns = collectLegalTurns(sim, -1, '');
+        if (turns.length === 0) break;
+
+        turns.sort((a, b) => {
+          const ua = axisUsage[a.check.axisIdx] * 1.8 + (layerKeyUsage.get(a.key) ?? 0);
+          const ub = axisUsage[b.check.axisIdx] * 1.8 + (layerKeyUsage.get(b.key) ?? 0);
+          return ua - ub + (Math.random() - 0.5) * 1.4;
+        });
+
+        const jumbleCands: { check: PCubesTurnCheck; key: string; angle: number; weight: number }[] = [];
+        for (const item of turns.slice(0, lookaheadCandidateCap)) {
+          const cov = 1 / (1 + axisUsage[item.check.axisIdx] * 0.7 + (layerKeyUsage.get(item.key) ?? 0));
+          for (const ang of sampleAnglesFor(item.check.validAngles)) {
+            const probe = sim.clone();
+            if (!probe.applyTurn(item.check.axisIdx, item.check.layersMask, ang)) continue;
+            const mob = countOpenAxesAndTurns(probe);
+            if (mob.openAxes < 2 && nAxes >= 2) continue; // Don't dead-end completely!
+            const reducesMobility = mob.openTurns < curMob.openTurns;
+            const degMod90 = Math.abs((ang * 180) / Math.PI) % 90;
+            const isHalfAngle = degMod90 > 6 && degMod90 < 84;
+            const w = cov * (reducesMobility ? 3.5 : 1.0) * (isHalfAngle ? 2.2 : 1.0);
+            jumbleCands.push({ check: item.check, key: item.key, angle: ang, weight: w });
+          }
+        }
+
+        if (jumbleCands.length === 0) {
+          if (!pickBestUnblockMove('Phase 2/3 · Split & Unblock')) break;
+          continue;
+        }
+
+        const splitMove = pickWeighted(jumbleCands);
+        if (!commitMove(splitMove.check, splitMove.key, splitMove.angle, 'Phase 2/3 · Split & Unblock')) {
+          break;
+        }
+
+        // Step 2b: Twist 1-2 open intersecting axes to swap split pieces across the seam!
+        const crossTurns = Math.random() < 0.55 ? 2 : 1;
+        for (let k = 0; k < crossTurns && moves.length < phase2Target; k++) {
+          const openOther = collectLegalTurns(sim, lastAxis, lastMaskKey);
+          if (openOther.length === 0) break;
+          openOther.sort((a, b) => {
+            const ua = axisUsage[a.check.axisIdx] + (layerKeyUsage.get(a.key) ?? 0);
+            const ub = axisUsage[b.check.axisIdx] + (layerKeyUsage.get(b.key) ?? 0);
+            return ua - ub + (Math.random() - 0.5) * 1.2;
+          });
+          const pickItem = openOther[0];
+          const ang = pickItem.check.validAngles[Math.floor(Math.random() * pickItem.check.validAngles.length)];
+          commitMove(pickItem.check, pickItem.key, ang, 'Phase 2/3 · Split & Unblock');
+        }
+
+        // Step 2c: Re-align / unblock so the next cycle can hit a brand-new axis cleanly!
+        if (moves.length < phase2Target) {
+          const afterMob = countOpenAxesAndTurns(sim);
+          if (afterMob.openTurns < initialMobility.openTurns * 0.78) {
+            pickBestUnblockMove('Phase 2/3 · Split & Unblock');
+          }
+        }
+      }
+
+      // Phase 3/3: Heavy Shapeshifting & Jumbling Finale
+      while (moves.length < targetCount) {
+        const isFinal = moves.length >= targetCount - 3;
+        let turns = collectLegalTurns(sim, nAxes > 1 ? lastAxis : -1, lastMaskKey);
+        if (turns.length === 0) turns = collectLegalTurns(sim, -1, '');
+        if (turns.length === 0) break;
+
+        turns.sort((a, b) => {
+          const ua = axisUsage[a.check.axisIdx] + (layerKeyUsage.get(a.key) ?? 0);
+          const ub = axisUsage[b.check.axisIdx] + (layerKeyUsage.get(b.key) ?? 0);
+          return ua - ub + (Math.random() - 0.5) * 1.4;
+        });
+
+        const scored: { check: PCubesTurnCheck; key: string; angle: number; weight: number }[] = [];
+        for (const item of turns.slice(0, lookaheadCandidateCap)) {
+          const cov = 1 / (1 + axisUsage[item.check.axisIdx] * 0.5 + (layerKeyUsage.get(item.key) ?? 0) * 0.7);
+          for (const ang of sampleAnglesFor(item.check.validAngles)) {
+            const probe = sim.clone();
+            if (!probe.applyTurn(item.check.axisIdx, item.check.layersMask, ang)) continue;
+            const mob = countOpenAxesAndTurns(probe);
+            if (!isFinal && mob.openAxes <= 1 && nAxes >= 2) continue;
+            const degMod90 = Math.abs((ang * 180) / Math.PI) % 90;
+            const isHalfAngle = degMod90 > 6 && degMod90 < 84;
+            const isShapeshift = mob.openTurns < initialMobility.openTurns;
+            const w = cov * (isHalfAngle ? 3.2 : 1.0) * (isShapeshift ? 2.4 : 1.0);
+            scored.push({ check: item.check, key: item.key, angle: ang, weight: w });
+          }
+        }
+
+        if (scored.length === 0) {
+          if (!pickBestUnblockMove('Phase 3/3 · Shapeshift')) break;
+          continue;
+        }
+        const chosen = pickWeighted(scored);
+        commitMove(chosen.check, chosen.key, chosen.angle, 'Phase 3/3 · Shapeshift');
+      }
+
+      return moves;
+    }
+
+    // ========================================================================
+    // BRANCH B: CLEAN NON-BLOCKING PUZZLE -> FAST 2-PHASE FULL-COVERAGE SCRAMBLE
+    // ========================================================================
+    const phase1Count = Math.round(targetCount * 0.55);
+    const usedKeysOnCurrentAxis = new Set<string>();
+    const useStaticTurnPool = !hasBlocking && nParts > 300;
+
+    for (let step = 0; step < targetCount; step++) {
+      const phaseLabel = step < phase1Count ? 'Phase 1/2 · Coverage' : 'Phase 2/2 · Deep Mixing';
+      const switchAxis = nAxes > 1 && (Math.random() < 0.78 || usedKeysOnCurrentAxis.size >= 4);
+
+      let turns = useStaticTurnPool
+        ? initialTurns.filter(
+            (t) =>
+              t.key !== lastMaskKey &&
+              (!switchAxis || t.check.axisIdx !== lastAxis),
+          )
+        : collectLegalTurns(sim, switchAxis ? lastAxis : -1, lastMaskKey);
+      // Never repeat a layer already turned during this same-axis run
+      if (!switchAxis && usedKeysOnCurrentAxis.size > 0) {
+        const filtered = turns.filter((t) => !usedKeysOnCurrentAxis.has(t.key));
+        if (filtered.length > 0) turns = filtered;
+      }
       if (turns.length === 0) {
-        turns = collectLegalTurns(sim, -1);
+        turns = useStaticTurnPool
+          ? initialTurns.filter((t) => t.key !== lastMaskKey)
+          : collectLegalTurns(sim, -1, lastMaskKey);
       }
       if (turns.length === 0) break;
 
-      // Score candidate (turn, angle) pairs
-      interface ScoredMove {
-        check: PCubesTurnCheck;
-        key: string;
-        angle: number;
-        weight: number;
-      }
-
-      const scored: ScoredMove[] = [];
-      // If many turns exist (e.g. 12-axis Megaminx), pre-filter to top least-used turns for fast scoring
-      turns.sort((a, b) => {
-        const ua = axisUsage[a.check.axisIdx] * 2 + (layerKeyUsage.get(a.key) ?? 0);
-        const ub = axisUsage[b.check.axisIdx] * 2 + (layerKeyUsage.get(b.key) ?? 0);
-        return ua - ub + (Math.random() - 0.5) * 1.4;
-      });
-      const sampleTurns = useLookahead ? turns.slice(0, 10) : turns.slice(0, 18);
-
-      for (const item of sampleTurns) {
-        const { check, key } = item;
-        const aUse = axisUsage[check.axisIdx];
-        const lUse = layerKeyUsage.get(key) ?? 0;
-        const coverageBonus = 1 / (1 + aUse * 0.65 + lUse * 0.9);
-
-        // Pick 2-3 representative angles from check.validAngles
-        const angles = check.validAngles;
-        const angleSamples =
-          angles.length <= 3
-            ? angles
-            : [
-                angles[0],
-                angles[1],
-                angles[Math.floor(angles.length / 2)],
-                angles[angles.length - 1],
-              ];
-
-        for (const angle of angleSamples) {
-          let weight = coverageBonus;
-
-          if (useLookahead) {
-            const probe = sim.clone();
-            if (!probe.applyTurn(check.axisIdx, check.layersMask, angle)) continue;
-            const openAfter = countOpenAxes(probe);
-
-            if (!isPhase2) {
-              // Phase 1: Strongly avoid locking up the puzzle so every face mixes deeply!
-              if (openAfter <= 1 && nAxes >= 3) {
-                weight *= 0.04;
-              } else {
-                weight *= 0.4 + openAfter * 0.7;
-              }
-            } else {
-              // Phase 2: Favor jumbling / non-trivial angles while keeping at least 1 other axis open until the end
-              const isFinal = step >= targetCount - 3;
-              if (!isFinal && openAfter <= 1 && nAxes >= 3) {
-                weight *= 0.12;
-              }
-              const degMod90 = Math.abs((angle * 180) / Math.PI) % 90;
-              if (degMod90 > 6 && degMod90 < 84) {
-                weight *= 2.4;
-              }
-            }
-          } else {
-            // Fast path for huge >180-part puzzles
-            weight *= 0.8 + Math.random() * 0.4;
-          }
-
-          scored.push({ check, key, angle, weight: Math.max(0.001, weight) });
-        }
+      const scored: { check: PCubesTurnCheck; key: string; angle: number; weight: number }[] = [];
+      for (const item of turns) {
+        const aUse = axisUsage[item.check.axisIdx];
+        const lUse = layerKeyUsage.get(item.key) ?? 0;
+        const oscPenalty = item.check.axisIdx === prevAxis && nAxes >= 3 ? 0.55 : 1.0;
+        const weight = (oscPenalty / (1 + aUse * 0.7 + lUse * 1.5)) * (0.85 + Math.random() * 0.3);
+        const angles = item.check.validAngles;
+        // Avoid trivial inverse if somehow on same mask
+        const valid = angles.filter((a) => !(item.key === lastMaskKey && Math.abs(a + lastAngle) < 0.02));
+        const pool = valid.length > 0 ? valid : angles;
+        const angle = pool[Math.floor(Math.random() * pool.length)];
+        scored.push({ check: item.check, key: item.key, angle, weight });
       }
 
       if (scored.length === 0) break;
+      const chosen = pickWeighted(scored);
+      const prevA = lastAxis;
 
-      const totalW = scored.reduce((s, c) => s + c.weight, 0);
-      let r = Math.random() * totalW;
-      let chosen = scored[0];
-      for (const c of scored) {
-        r -= c.weight;
-        if (r <= 0) {
-          chosen = c;
-          break;
-        }
-      }
-
-      const applied = sim.applyTurn(chosen.check.axisIdx, chosen.check.layersMask, chosen.angle);
-      if (applied) {
-        moves.push({ ...applied, phaseLabel });
+      if (useStaticTurnPool) {
+        const deg = Math.round((chosen.angle * 180) / Math.PI);
+        const activeLayers = chosen.check.layersMask
+          .map((v, idx) => (v ? idx : -1))
+          .filter((idx) => idx >= 0);
+        const notation = `A${chosen.check.axisIdx + 1}[${activeLayers.join(',')}] ${deg > 0 ? '+' : ''}${deg}°`;
+        moves.push({
+          axisIdx: chosen.check.axisIdx,
+          layersMask: [...chosen.check.layersMask],
+          angle: chosen.angle,
+          notation,
+          phaseLabel,
+        });
         axisUsage[chosen.check.axisIdx]++;
         layerKeyUsage.set(chosen.key, (layerKeyUsage.get(chosen.key) ?? 0) + 1);
+        prevAxis = lastAxis;
         lastAxis = chosen.check.axisIdx;
         lastMaskKey = chosen.key;
+        lastAngle = chosen.angle;
+        if (chosen.check.axisIdx !== prevA) {
+          usedKeysOnCurrentAxis.clear();
+        }
+        usedKeysOnCurrentAxis.add(chosen.key);
+      } else if (commitMove(chosen.check, chosen.key, chosen.angle, phaseLabel)) {
+        if (chosen.check.axisIdx !== prevA) {
+          usedKeysOnCurrentAxis.clear();
+        }
+        usedKeysOnCurrentAxis.add(chosen.key);
       }
     }
 

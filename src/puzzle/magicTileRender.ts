@@ -91,16 +91,16 @@ function subdividePoly(pts: C2[], subsPerEdge: number): C2[] {
  */
 export function buildCanonicalTileTemplate(engine: MagicTileEngine): CanonicalTileTemplate {
   const p = engine.p;
-  const isHyp = engine.preset.geometry === 'hyperbolic';
+  const curv = engine.curvature;
 
   let outerVerts: C2[];
-  if (isHyp) {
-    const rV = engine.hypVertexRadius;
+  if (curv !== 0) {
+    const rV = engine.tileVertexRadius;
     outerVerts = Array.from({ length: p }, (_, e) => {
       const ang = (2 * Math.PI * e) / p;
       return { re: rV * Math.cos(ang), im: rV * Math.sin(ang) };
     });
-  } else if (engine.preset.id === 'torus-4-4-9') {
+  } else if (p === 4) {
     // Unit square centered at 0 with edges 0=E, 1=N, 2=W, 3=S (vertices SE, NE, NW, SW)
     outerVerts = [
       { re: 0.5, im: -0.5 },
@@ -108,9 +108,17 @@ export function buildCanonicalTileTemplate(engine: MagicTileEngine): CanonicalTi
       { re: -0.5, im: 0.5 },
       { re: -0.5, im: -0.5 },
     ];
+  } else if (p === 3) {
+    // Equilateral triangle centered at (0,0) with side length 1:
+    // Edge 0 = bottom (-0.5 -> +0.5), Edge 1 = right (+0.5 -> top), Edge 2 = left (top -> -0.5)
+    const h = Math.sqrt(3) / 2;
+    outerVerts = [
+      { re: -0.5, im: -h / 3 },
+      { re: 0.5, im: -h / 3 },
+      { re: 0, im: (2 * h) / 3 },
+    ];
   } else {
-    // Pointy-top hexagon with center-to-center distance 1 along (1,0) & (1/2, sqrt(3)/2):
-    // Edge e has outward normal at angle e * pi/3, so vertices sit at (e * pi/3 - pi/6) with radius 1/sqrt(3)!
+    // Pointy-top hexagon with center-to-center distance 1 along (1,0) & (1/2, sqrt(3)/2)
     const rHex = 1 / Math.sqrt(3);
     outerVerts = Array.from({ length: 6 }, (_, e) => {
       const ang = (e * Math.PI) / 3 - Math.PI / 6;
@@ -123,7 +131,7 @@ export function buildCanonicalTileTemplate(engine: MagicTileEngine): CanonicalTi
   );
 
   // Inner core ring (46% of outer radius)
-  const innerRatio = p >= 7 ? 0.49 : p === 4 ? 0.44 : 0.47;
+  const innerRatio = p >= 7 ? 0.49 : p === 4 ? 0.44 : p === 3 ? 0.42 : 0.47;
   const innerVerts: C2[] = outerVerts.map((v) => ({ re: v.re * innerRatio, im: v.im * innerRatio }));
 
   // Outer edge split points at 28% and 72%
@@ -134,7 +142,7 @@ export function buildCanonicalTileTemplate(engine: MagicTileEngine): CanonicalTi
     lerpC2(outerVerts[e], outerVerts[(e + 1) % p], 0.72),
   );
 
-  const subs = isHyp ? 2 : 1;
+  const subs = curv !== 0 ? 3 : 1;
   const stickers: LocalStickerPoly[] = [];
 
   // 1. Center p-gon
@@ -212,26 +220,46 @@ export function pickMagicTileAt(
 ): { tile: VisibleHyperTile; screenCenter: { x: number; y: number } } | null {
   const cx = width * 0.5;
   const cy = height * 0.5;
-  const isHyp = engine.preset.geometry === 'hyperbolic';
+  const curv = engine.curvature;
   const diskRadius = Math.min(width, height) * 0.445;
 
-  if (isHyp) {
-    // Reject clicks outside the Poincaré / Klein horizon circle
+  if (curv === -1) {
     const nx = (px - cx) / diskRadius;
     const ny = -(py - cy) / diskRadius;
     if (nx * nx + ny * ny > 0.995) return null;
 
     for (const tile of cover) {
-      const m = mobiusMul(opts.viewMobius, tile.mobius);
+      const m = mobiusMul(opts.viewMobius, tile.mobius, -1);
       const poly = template.outerVerts.map((v) => {
-        const d = toDisplayDisk(mobiusApply(m, v), opts.projection);
+        const d = toDisplayDisk(mobiusApply(m, v, -1), opts.projection);
         return { x: cx + d.re * diskRadius, y: cy - d.im * diskRadius };
       });
       if (pointInPoly(px, py, poly)) {
-        const tc = toDisplayDisk(mobiusApply(m, { re: 0, im: 0 }), opts.projection);
+        const tc = toDisplayDisk(mobiusApply(m, { re: 0, im: 0 }, -1), opts.projection);
         return {
           tile,
           screenCenter: { x: cx + tc.re * diskRadius, y: cy - tc.im * diskRadius },
+        };
+      }
+    }
+    return null;
+  }
+
+  if (curv === 1) {
+    // Spherical stereographic projection (scale ~0.42 of diskRadius so front hemisphere + equator fit cleanly)
+    const sphScale = diskRadius * 0.42;
+    for (const tile of cover) {
+      const m = mobiusMul(opts.viewMobius, tile.mobius, 1);
+      const tc = mobiusApply(m, { re: 0, im: 0 }, 1);
+      if (cAbs(tc) > 2.35) continue; // skip back pole exploding to infinity
+      const poly = template.outerVerts.map((v) => {
+        const d = mobiusApply(m, v, 1);
+        return { x: cx + d.re * sphScale, y: cy - d.im * sphScale };
+      });
+      if (pointInPoly(px, py, poly)) {
+        return {
+          tile,
+          screenCenter: { x: cx + tc.re * sphScale, y: cy - tc.im * sphScale },
         };
       }
     }
@@ -275,8 +303,11 @@ export function renderMagicTileCanvas(
 ): void {
   const cx = width * 0.5;
   const cy = height * 0.5;
-  const isHyp = engine.preset.geometry === 'hyperbolic';
+  const curv = engine.curvature;
+  const isHyp = curv === -1;
+  const isSph = curv === 1;
   const diskRadius = Math.min(width, height) * 0.445;
+  const sphScale = diskRadius * 0.42;
   const unitPx = Math.min(width, height) * 0.165 * opts.eucScale;
 
   ctx.clearRect(0, 0, width, height);
@@ -290,7 +321,6 @@ export function renderMagicTileCanvas(
   ctx.fillRect(0, 0, width, height);
 
   if (isHyp) {
-    // Subtle glow behind the Poincaré / Klein horizon boundary circle |z| = 1
     ctx.save();
     const diskBg = ctx.createRadialGradient(cx, cy, diskRadius * 0.1, cx, cy, diskRadius * 1.04);
     diskBg.addColorStop(0, '#0f1422');
@@ -303,7 +333,6 @@ export function renderMagicTileCanvas(
     ctx.clip();
   } else {
     ctx.save();
-    // Soft circular studio vignette mask for flat torus
     ctx.beginPath();
     ctx.arc(cx, cy, diskRadius * 1.03, 0, Math.PI * 2);
     ctx.fillStyle = '#090c14';
@@ -316,6 +345,7 @@ export function renderMagicTileCanvas(
   interface TurnWheelInfo {
     tile: VisibleHyperTile;
     rotMob: Mobius;
+    angle: number;
     center: C2;
     worldVerts: C2[];
     worldMids: C2[];
@@ -323,20 +353,30 @@ export function renderMagicTileCanvas(
   const turningWheels: TurnWheelInfo[] = [];
 
   if (active && Math.abs(active.angle) > 1e-4) {
-    const rLocal = mobiusRot(active.angle);
+    const oppFace = engine.antipodalOf ? engine.antipodalOf[active.face] : -1;
     for (const tile of cover) {
-      if (tile.face !== active.face) continue;
-      if (isHyp) {
-        const rotMob = mobiusMul(tile.mobius, mobiusMul(rLocal, mobiusInv(tile.mobius)));
-        const worldVerts = template.outerVerts.map((v) => mobiusApply(tile.mobius, v));
-        const worldMids = template.edgeMids.map((m) => mobiusApply(tile.mobius, m));
-        turningWheels.push({ tile, rotMob, center: tile.center, worldVerts, worldMids });
+      const isMain = tile.face === active.face;
+      const isOpp = oppFace >= 0 && oppFace !== active.face && tile.face === oppFace;
+      if (!isMain && !isOpp) continue;
+      const wheelAngle = isOpp ? -active.angle : active.angle;
+
+      if (curv !== 0) {
+        const rLocal = mobiusRot(wheelAngle);
+        const rotMob = mobiusMul(
+          tile.mobius,
+          mobiusMul(rLocal, mobiusInv(tile.mobius), curv),
+          curv,
+        );
+        const worldVerts = template.outerVerts.map((v) => mobiusApply(tile.mobius, v, curv));
+        const worldMids = template.edgeMids.map((m) => mobiusApply(tile.mobius, m, curv));
+        turningWheels.push({ tile, rotMob, angle: wheelAngle, center: tile.center, worldVerts, worldMids });
       } else {
         const worldVerts = template.outerVerts.map((v) => rigidApply(tile.rigid, v));
         const worldMids = template.edgeMids.map((m) => rigidApply(tile.rigid, m));
         turningWheels.push({
           tile,
           rotMob: { a: { re: 1, im: 0 }, b: { re: 0, im: 0 } },
+          angle: tile.rigid.mirrorX ? -wheelAngle : wheelAngle,
           center: tile.center,
           worldVerts,
           worldMids,
@@ -352,16 +392,15 @@ export function renderMagicTileCanvas(
     physIdx: number,
   ): TurnWheelInfo | null => {
     if (turningWheels.length === 0) return null;
-    if (active && tile.face === active.face) {
-      return turningWheels.find((w) => w.tile.id === tile.id) ?? null;
-    }
+    const own = turningWheels.find((w) => w.tile.id === tile.id);
+    if (own) return own;
     if (kind === 'center') return null;
 
     if (kind === 'edge') {
-      const mWorld = isHyp
-        ? mobiusApply(tile.mobius, template.edgeMids[physIdx])
+      const mWorld = curv !== 0
+        ? mobiusApply(tile.mobius, template.edgeMids[physIdx], curv)
         : rigidApply(tile.rigid, template.edgeMids[physIdx]);
-      const tol = isHyp ? 0.025 : 0.08;
+      const tol = isHyp ? 0.025 : isSph ? 0.06 : 0.08;
       for (const w of turningWheels) {
         for (const wm of w.worldMids) {
           if (cAbs(cSub(mWorld, wm)) < tol) return w;
@@ -370,11 +409,10 @@ export function renderMagicTileCanvas(
       return null;
     }
 
-    // Corner sticker
-    const vWorld = isHyp
-      ? mobiusApply(tile.mobius, template.outerVerts[physIdx])
+    const vWorld = curv !== 0
+      ? mobiusApply(tile.mobius, template.outerVerts[physIdx], curv)
       : rigidApply(tile.rigid, template.outerVerts[physIdx]);
-    const tol = isHyp ? 0.025 : 0.08;
+    const tol = isHyp ? 0.025 : isSph ? 0.06 : 0.08;
     for (const w of turningWheels) {
       for (const wv of w.worldVerts) {
         if (cAbs(cSub(vWorld, wv)) < tol) return w;
@@ -388,22 +426,25 @@ export function renderMagicTileCanvas(
     localPt: C2,
     wheel: TurnWheelInfo | null,
   ): { x: number; y: number } => {
-    if (isHyp) {
-      let worldPt = mobiusApply(tile.mobius, localPt);
+    if (curv !== 0) {
+      let worldPt = mobiusApply(tile.mobius, localPt, curv);
       if (wheel) {
-        worldPt = mobiusApply(wheel.rotMob, worldPt);
+        worldPt = mobiusApply(wheel.rotMob, worldPt, curv);
       }
-      const viewPt = mobiusApply(opts.viewMobius, worldPt);
-      const d = toDisplayDisk(viewPt, opts.projection);
-      return { x: cx + d.re * diskRadius, y: cy - d.im * diskRadius };
+      const viewPt = mobiusApply(opts.viewMobius, worldPt, curv);
+      if (isHyp) {
+        const d = toDisplayDisk(viewPt, opts.projection);
+        return { x: cx + d.re * diskRadius, y: cy - d.im * diskRadius };
+      }
+      return { x: cx + viewPt.re * sphScale, y: cy - viewPt.im * sphScale };
     }
 
     let worldPt = rigidApply(tile.rigid, localPt);
-    if (wheel && active) {
+    if (wheel) {
       const dx = worldPt.re - wheel.center.re;
       const dy = worldPt.im - wheel.center.im;
-      const c = Math.cos(active.angle);
-      const s = Math.sin(active.angle);
+      const c = Math.cos(wheel.angle);
+      const s = Math.sin(wheel.angle);
       worldPt = {
         re: wheel.center.re + c * dx - s * dy,
         im: wheel.center.im + s * dx + c * dy,
@@ -467,7 +508,12 @@ export function renderMagicTileCanvas(
   const deferredRotating: DeferredSticker[] = [];
 
   for (const tile of cover) {
-    const isHovered = opts.hoveredFace !== null && tile.face === opts.hoveredFace;
+    // On spherical stereographic projection, skip the single back-pole tile that explodes to infinity
+    if (isSph) {
+      const vc = mobiusApply(mobiusMul(opts.viewMobius, tile.mobius, 1), { re: 0, im: 0 }, 1);
+      if (cAbs(vc) > 2.45) continue;
+    }
+    const isHovered = opts.hoveredFace !== null && tile.quotientFace === opts.hoveredFace;
 
     // Draw dark plastic tile silhouette underneath
     const outerPts = template.outerVerts.map((v) => mapPoint(tile, v, null));
@@ -497,7 +543,11 @@ export function renderMagicTileCanvas(
   if (opts.hoveredFace !== null) {
     ctx.save();
     for (const tile of cover) {
-      if (tile.face !== opts.hoveredFace) continue;
+      if (tile.quotientFace !== opts.hoveredFace) continue;
+      if (isSph) {
+        const vc = mobiusApply(mobiusMul(opts.viewMobius, tile.mobius, 1), { re: 0, im: 0 }, 1);
+        if (cAbs(vc) > 2.45) continue;
+      }
       const wheel =
         turningWheels.find((w) => w.tile.id === tile.id) ?? null;
       const outerPts = template.outerVerts.map((v) => mapPoint(tile, v, wheel));
@@ -518,6 +568,10 @@ export function renderMagicTileCanvas(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const tile of cover) {
+      if (isSph) {
+        const vc = mobiusApply(mobiusMul(opts.viewMobius, tile.mobius, 1), { re: 0, im: 0 }, 1);
+        if (cAbs(vc) > 2.45) continue;
+      }
       const wheel = turningWheels.find((w) => w.tile.id === tile.id) ?? null;
       const cPt = mapPoint(tile, { re: 0, im: 0 }, wheel);
       const v0 = mapPoint(tile, template.outerVerts[0], wheel);
@@ -526,9 +580,9 @@ export function renderMagicTileCanvas(
       ctx.font = `700 ${Math.min(14, Math.max(10, Math.round(rad * 0.28)))}px ui-monospace, SFMono-Regular, monospace`;
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
-      ctx.strokeText(String(tile.face + 1), cPt.x, cPt.y);
+      ctx.strokeText(String(tile.quotientFace + 1), cPt.x, cPt.y);
       ctx.fillStyle = 'rgba(8, 11, 20, 0.92)';
-      ctx.fillText(String(tile.face + 1), cPt.x, cPt.y);
+      ctx.fillText(String(tile.quotientFace + 1), cPt.x, cPt.y);
     }
     ctx.restore();
   }

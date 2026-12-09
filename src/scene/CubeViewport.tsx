@@ -7,7 +7,7 @@ import {
 } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { Axis, CubeStyle, PuzzleMode, PuzzleMove } from '../puzzle/types';
+import { Axis, CubeStyle, HandsStyle, PuzzleMode, PuzzleMove } from '../puzzle/types';
 import { NxNEngine } from '../puzzle/nxnEngine';
 import {
   MixupEngine,
@@ -15,6 +15,10 @@ import {
   formatMixupShortNotation,
 } from '../puzzle/mixupEngine';
 import { BaguaEngine, formatBaguaNotation } from '../puzzle/baguaEngine';
+import {
+  computeScrambleMoveDurationMs,
+  SCRAMBLE_SOUND_MIN_INTERVAL_MS,
+} from '../puzzle/scrambleTiming';
 import {
   BuiltPuzzleScene,
   MaterialPalette,
@@ -69,6 +73,7 @@ interface CubeViewportProps {
   size: number;
   style: CubeStyle;
   robotHands: boolean;
+  handsStyle?: HandsStyle;
   robotSpeed: number;
   onMoveCommitted: (move: PuzzleMove, solved: boolean, recordHistory: boolean) => void;
   onScramblePhaseChange?: (phaseLabel: string | null) => void;
@@ -172,6 +177,7 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
       size,
       style,
       robotHands,
+      handsStyle = 'robot',
       robotSpeed,
       onMoveCommitted,
       onScramblePhaseChange,
@@ -292,14 +298,20 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
       const ps = sim.puzzleScene;
       if (!ps) return;
 
+      sim.pivotGroup.rotation.set(0, 0, 0);
+      sim.pivotGroup.quaternion.identity();
+
+      if (ps.isInstanced && ps.syncInstances) {
+        ps.syncInstances(null, null, true);
+        return;
+      }
+
       // Ensure pivot is cleared and all pieces are parented to root
       for (const grp of ps.pieceGroups.values()) {
         if (grp.parent !== ps.root) {
           ps.root.attach(grp);
         }
       }
-      sim.pivotGroup.rotation.set(0, 0, 0);
-      sim.pivotGroup.quaternion.identity();
 
       if (sim.mode === 'nxn' && sim.nxn) {
         for (const cubie of sim.nxn.cubies) {
@@ -521,9 +533,15 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
           );
           next.clearanceRadius = Math.max(2.05, bounds.maxRadialPerp + 0.85);
           if (next.isScramble) {
-            // Fast kinetic speed-scrambling (~3.2× faster than Solve!)
-            const baseScrambleMs = Math.abs(next.targetAngle) > Math.PI * 0.6 ? 205 : 170;
-            next.durationMs = Math.max(78, baseScrambleMs / Math.max(0.4, sim.robotSpeed));
+            // Constant-time scramble pacing (~4.6s total at 1x regardless of move count!)
+            next.durationMs = computeScrambleMoveDurationMs(
+              next.scrambleTotal ?? 30,
+              sim.robotSpeed,
+              {
+                hasHands: true,
+                isDoubleTurn: Math.abs(next.targetAngle) > Math.PI * 0.6,
+              },
+            );
           } else {
             const baseRobotMs = Math.abs(next.targetAngle) > Math.PI * 0.6 ? 680 : 560;
             next.durationMs = Math.max(140, baseRobotMs / Math.max(0.25, sim.robotSpeed));
@@ -710,7 +728,9 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
       enqueueMoves: (moves, opts) => {
         const sim = simRef.current;
         const unitAngle = sim.mode === 'nxn' ? Math.PI / 2 : Math.PI / 4;
-        const duration = opts?.durationMs ?? 85;
+        const duration = opts?.isScramble
+          ? computeScrambleMoveDurationMs(moves.length, sim.robotSpeed, { hasHands: sim.robotHands })
+          : (opts?.durationMs ?? 85);
         moves.forEach((m, idx) => {
           sim.animQueue.push({
             axis: m.axis,
@@ -954,7 +974,7 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
       });
 
       // Dual articulated robot hands rig
-      const robotRig = new DualRobotHandsRig();
+      const robotRig = new DualRobotHandsRig(handsStyle);
       robotRig.root.visible = sim.robotHands;
       scene.add(robotRig.root);
 
@@ -1009,6 +1029,34 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
         if (!sim.puzzleScene) return null;
         getPointerNDC(clientX, clientY);
         raycaster.setFromCamera(ndc, camera);
+
+        // O(1) instant proxy raycast for GPU-instanced high-N cubes (N = 9..32)
+        if (sim.puzzleScene.isInstanced && sim.mode === 'nxn' && sim.nxn) {
+          const proxy = sim.puzzleScene.root.children.find((c) => c.userData?.isNxNProxy);
+          if (!proxy) return null;
+          const hits = raycaster.intersectObject(proxy, false);
+          const h = hits[0];
+          if (!h || !h.face) return null;
+          const normalMatrix = new THREE.Matrix3().getNormalMatrix(h.object.matrixWorld);
+          const worldNormal = h.face.normal.clone().applyMatrix3(normalMatrix).normalize();
+          const n = sim.nxn.size;
+          const span = sim.nxn.cubieSpan;
+          // Step slightly inside the hit face so the surface coordinate snaps cleanly to 0 or n-1
+          const px = h.point.x - worldNormal.x * (span * 0.15);
+          const py = h.point.y - worldNormal.y * (span * 0.15);
+          const pz = h.point.z - worldNormal.z * (span * 0.15);
+          const ix = Math.max(0, Math.min(n - 1, Math.floor((px + 1.0) / span)));
+          const iy = Math.max(0, Math.min(n - 1, Math.floor((py + 1.0) / span)));
+          const iz = Math.max(0, Math.min(n - 1, Math.floor((pz + 1.0) / span)));
+          const cubie = sim.nxn.cubies.find((c) => c.ix === ix && c.iy === iy && c.iz === iz);
+          if (!cubie) return null;
+          return {
+            pieceId: cubie.id,
+            point: h.point.clone(),
+            normal: worldNormal,
+          };
+        }
+
         const hits = raycaster.intersectObjects(sim.puzzleScene.root.children, true);
         for (const h of hits) {
           const pieceId = h.object.userData?.pieceId;
@@ -1246,6 +1294,9 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
           d.lastTime = now;
 
           sim.pivotGroup.setRotationFromAxisAngle(AXIS_VEC[d.axis], newAngle);
+          if (sim.puzzleScene?.isInstanced && sim.puzzleScene.syncInstances) {
+            sim.puzzleScene.syncInstances(d.pieceIds, sim.pivotGroup.quaternion);
+          }
 
           // Magnetic detent feedback & HUD badge when dragging 45°-capable slices/faces
           if ((sim.mode === 'mixup' && d.layer === 1) || sim.mode === 'bagua') {
@@ -1380,6 +1431,7 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
       // Render & animation loop
       let rafId = 0;
       let prevTime = performance.now();
+      let lastScrambleSoundMs = 0;
 
       const tick = (now: number) => {
         rafId = requestAnimationFrame(tick);
@@ -1415,15 +1467,17 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
           }
         }
 
-        // Advance active layer animation (with deterministic 4-phase robot choreography when enabled)
+        // Advance active layer animation (supports multi-move carry-over for constant-time giant scrambles!)
         let robotDrivenThisFrame = false;
-        if (sim.activeAnim) {
+        let remainingDt = dtMs;
+        let stepSafety = 0;
+        while (sim.activeAnim && stepSafety++ < 10) {
           const a = sim.activeAnim;
           const paused = Boolean(a.isAutoSolve && sim.autoSolvePaused);
           if (!paused) {
-            a.elapsedMs += dtMs;
+            a.elapsedMs += remainingDt;
           }
-          const progress = Math.min(1, a.elapsedMs / a.durationMs);
+          const progress = Math.min(1, a.elapsedMs / Math.max(1, a.durationMs));
 
           if (a.useRobot && a.choreo && sim.robotRig) {
             robotDrivenThisFrame = true;
@@ -1433,7 +1487,10 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
             } else if (progress < 0.78) {
               if (!a.turnSoundPlayed && !a.silent) {
                 a.turnSoundPlayed = true;
-                soundEngine.playTurn(a.choreo.isHalfStep);
+                if (!a.isScramble || now - lastScrambleSoundMs >= SCRAMBLE_SOUND_MIN_INTERVAL_MS) {
+                  if (a.isScramble) lastScrambleSoundMs = now;
+                  soundEngine.playTurn(a.choreo.isHalfStep);
+                }
               }
               const turnT = (progress - 0.4) / 0.38;
               angle = a.startAngle + (a.targetAngle - a.startAngle) * easeInOutQuad(turnT);
@@ -1442,6 +1499,9 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
             }
 
             sim.pivotGroup.setRotationFromAxisAngle(AXIS_VEC[a.axis], angle);
+            if (sim.puzzleScene?.isInstanced && sim.puzzleScene.syncInstances) {
+              sim.puzzleScene.syncInstances(a.pieceIds, sim.pivotGroup.quaternion);
+            }
             sim.robotRig.updateChoreography(
               a.choreo,
               progress,
@@ -1452,12 +1512,22 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
             const eased = a.alreadyAttached ? easeOutCubic(progress) : easeInOutQuad(progress);
             const angle = a.startAngle + (a.targetAngle - a.startAngle) * eased;
             sim.pivotGroup.setRotationFromAxisAngle(AXIS_VEC[a.axis], angle);
+            if (sim.puzzleScene?.isInstanced && sim.puzzleScene.syncInstances) {
+              sim.puzzleScene.syncInstances(a.pieceIds, sim.pivotGroup.quaternion);
+            }
           }
 
           if (progress >= 1 && !paused) {
+            const overflow = Math.max(0, a.elapsedMs - a.durationMs);
+            const wasScramble = Boolean(a.isScramble);
             finishActiveAnimationImmediately();
             startNextQueuedAnimation();
+            if (wasScramble && overflow > 0.5 && sim.activeAnim?.isScramble) {
+              remainingDt = overflow;
+              continue;
+            }
           }
+          break;
         }
 
         // Smooth idle breathing / retracting for robot arms when not executing a choreographed turn
@@ -1516,11 +1586,12 @@ export const CubeViewport = forwardRef<CubeControllerRef, CubeViewportProps>(
       sim.robotSpeed = robotSpeed;
       if (sim.robotRig) {
         sim.robotRig.root.visible = robotHands;
+        sim.robotRig.setStyle(handsStyle);
       }
       if (changedVis) {
         sim.camTargetDistance = robotHands ? 8.3 : sim.mode === 'nxn' ? 6.1 : 7.0;
       }
-    }, [robotHands, robotSpeed]);
+    }, [robotHands, handsStyle, robotSpeed]);
 
     // Rebuild puzzle engine & meshes when mode, size, or style changes
     useEffect(() => {

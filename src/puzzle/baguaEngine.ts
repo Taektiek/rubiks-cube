@@ -663,7 +663,7 @@ export class BaguaEngine {
     // Guarantees all 8 corners and 12 edges are thoroughly mixed first.
     // ------------------------------------------------------------------
     const phase1Label = 'Phase 1/3 · Cubic';
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 18; i++) {
       const candidates: { axis: Axis; layer: number }[] = [];
       for (const axis of axes) {
         for (const layer of [0, 2]) {
@@ -688,7 +688,7 @@ export class BaguaEngine {
     // -> Face A back ∓45° -> 1–2 orthogonal 90° mixing turns on other axes.
     // ------------------------------------------------------------------
     const phase2Label = 'Phase 2/3 · Splitting';
-    const splitCycles = 6;
+    const splitCycles = 8;
     for (let cycle = 0; cycle < splitCycles; cycle++) {
       // Pick a face A that allows ±45° AND leaves perpendicular faces open
       const faceCandidates: { axis: Axis; layer: number; halfDir: 1 | -1 }[] = [];
@@ -768,7 +768,7 @@ export class BaguaEngine {
     // Maximizes multi-axis 45° offsets, protruding corners/kites, and bandaging.
     // ------------------------------------------------------------------
     const phase3Label = 'Phase 3/3 · Jumbling';
-    const phase3Moves = 12;
+    const phase3Moves = 16;
     for (let i = 0; i < phase3Moves; i++) {
       const isFinalMoves = i >= phase3Moves - 3;
       const candidates: { axis: Axis; layer: number; steps: number; weight: number }[] = [];

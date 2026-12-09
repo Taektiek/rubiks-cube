@@ -7,7 +7,7 @@ import {
 } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { CubeStyle } from '../puzzle/types';
+import { CubeStyle, HandsStyle } from '../puzzle/types';
 import {
   PCubesEngine,
   PCubesMove,
@@ -21,6 +21,10 @@ import {
   syncPCubesMatrices,
 } from '../puzzle/pcubesInteract';
 import { soundEngine } from '../audio/soundEngine';
+import {
+  computeScrambleMoveDurationMs,
+  SCRAMBLE_SOUND_MIN_INTERVAL_MS,
+} from '../puzzle/scrambleTiming';
 import {
   DualRobotHandsRig,
   MoveChoreography,
@@ -45,6 +49,7 @@ interface PCubesViewportProps {
   rawPuzzle: PCubesRawPuzzle;
   style: CubeStyle;
   robotHands: boolean;
+  handsStyle?: HandsStyle;
   robotSpeed: number;
   onMoveCommitted: (move: PCubesMove, solved: boolean, recordHistory: boolean) => void;
   onScrambleStarted: () => void;
@@ -153,6 +158,7 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
       rawPuzzle,
       style,
       robotHands,
+      handsStyle = 'robot',
       robotSpeed,
       onMoveCommitted,
       onScrambleStarted,
@@ -340,9 +346,15 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
             );
             next.clearanceRadius = 2.28;
             if (next.isScramble) {
-              // Fast kinetic speed-scrambling (~3.3× faster than Solve!)
-              const baseScrambleMs = Math.abs(next.targetAngle) > Math.PI * 0.6 ? 195 : 160;
-              next.durationMs = Math.max(75, baseScrambleMs / Math.max(0.4, sim.robotSpeed));
+              // Constant-time scramble pacing (~4.6s total at 1x regardless of puzzle complexity!)
+              next.durationMs = computeScrambleMoveDurationMs(
+                next.scrambleTotal ?? 40,
+                sim.robotSpeed,
+                {
+                  hasHands: true,
+                  isDoubleTurn: Math.abs(next.targetAngle) > Math.PI * 0.6,
+                },
+              );
             } else {
               const baseMs = Math.abs(next.targetAngle) > Math.PI * 0.6 ? 680 : 560;
               next.durationMs = Math.max(145, baseMs / Math.max(0.25, sim.robotSpeed));
@@ -381,6 +393,9 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
         const moves = sim.engine.generateScramble();
         if (moves.length === 0) return;
         cbRef.current.onScrambleStarted();
+        const perMoveMs = computeScrambleMoveDurationMs(moves.length, sim.robotSpeed, {
+          hasHands: sim.robotHands,
+        });
         moves.forEach((m, idx) => {
           sim.animQueue.push({
             axisIdx: m.axisIdx,
@@ -389,7 +404,7 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
             startAngle: 0,
             targetAngle: m.angle,
             elapsedMs: 0,
-            durationMs: 165,
+            durationMs: perMoveMs,
             recordHistory: false,
             silent: idx % 2 === 1,
             isScramble: true,
@@ -597,7 +612,7 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
       shadowPlane.position.y = -2.15;
       scene.add(shadowPlane);
 
-      const robotRig = new DualRobotHandsRig();
+      const robotRig = new DualRobotHandsRig(handsStyle);
       robotRig.root.visible = sim.robotHands;
       scene.add(robotRig.root);
 
@@ -637,6 +652,15 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
         raycaster.setFromCamera(ndc, camera);
         const hits = raycaster.intersectObjects(sim.visuals.root.children, true);
         for (const h of hits) {
+          if (h.object.userData?.isInstancedPartBody && typeof h.instanceId === 'number' && h.face) {
+            const inst = h.object as THREE.InstancedMesh;
+            const instMat = new THREE.Matrix4();
+            inst.getMatrixAt(h.instanceId, instMat);
+            instMat.premultiply(inst.matrixWorld);
+            const nm = new THREE.Matrix3().getNormalMatrix(instMat);
+            const normal = h.face.normal.clone().applyMatrix3(nm).normalize();
+            return { partIdx: h.instanceId, point: h.point.clone(), normal };
+          }
           const pid = h.object.userData?.pieceId;
           if (typeof pid === 'number' && h.face) {
             const nm = new THREE.Matrix3().getNormalMatrix(h.object.matrixWorld);
@@ -832,6 +856,7 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
 
       let rafId = 0;
       let prevTime = performance.now();
+      let lastScrambleSoundMs = 0;
 
       const tick = (now: number) => {
         rafId = requestAnimationFrame(tick);
@@ -849,13 +874,15 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
         updateCam();
 
         let robotDriven = false;
-        if (sim.activeAnim && sim.engine && sim.visuals) {
+        let remainingDt = dtMs;
+        let stepSafety = 0;
+        while (sim.activeAnim && sim.engine && sim.visuals && stepSafety++ < 10) {
           const a = sim.activeAnim;
           const paused = Boolean(a.isAutoSolve && sim.autoSolvePaused);
           if (!paused) {
-            a.elapsedMs += dtMs;
+            a.elapsedMs += remainingDt;
           }
-          const p = Math.min(1, a.elapsedMs / a.durationMs);
+          const p = Math.min(1, a.elapsedMs / Math.max(1, a.durationMs));
 
           if (a.useRobot && a.choreo && sim.robotRig) {
             robotDriven = true;
@@ -865,7 +892,10 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
             } else if (p < 0.78) {
               if (!a.turnSoundPlayed && !a.silent) {
                 a.turnSoundPlayed = true;
-                soundEngine.playTurn(a.choreo.isHalfStep);
+                if (!a.isScramble || now - lastScrambleSoundMs >= SCRAMBLE_SOUND_MIN_INTERVAL_MS) {
+                  if (a.isScramble) lastScrambleSoundMs = now;
+                  soundEngine.playTurn(a.choreo.isHalfStep);
+                }
               }
               const turnT = (p - 0.4) / 0.38;
               angle = a.startAngle + (a.targetAngle - a.startAngle) * easeInOutQuad(turnT);
@@ -882,9 +912,16 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
           }
 
           if (p >= 1 && !paused) {
+            const overflow = Math.max(0, a.elapsedMs - a.durationMs);
+            const wasScramble = Boolean(a.isScramble);
             finishActiveAnimImmediately();
             startNextQueued();
+            if (wasScramble && overflow > 0.5 && sim.activeAnim?.isScramble) {
+              remainingDt = overflow;
+              continue;
+            }
           }
+          break;
         }
 
         if (sim.robotRig && sim.robotRig.root.visible && !robotDriven) {
@@ -935,11 +972,12 @@ export const PCubesViewport = forwardRef<PCubesControllerRef, PCubesViewportProp
       sim.robotSpeed = robotSpeed;
       if (sim.robotRig) {
         sim.robotRig.root.visible = robotHands;
+        sim.robotRig.setStyle(handsStyle);
       }
       if (changedVis) {
         sim.camTargetDistance = robotHands ? 8.5 : 7.1;
       }
-    }, [robotHands, robotSpeed]);
+    }, [robotHands, handsStyle, robotSpeed]);
 
     // Rebuild puzzle engine & visuals when puzzle or style changes
     useEffect(() => {

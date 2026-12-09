@@ -628,8 +628,8 @@ export class MixupEngine {
       return true;
     };
 
-    // Phase 1: Pure cubic 90°/180° scramble (12 moves)
-    for (let i = 0; i < 12; i++) {
+    // Phase 1: Pure cubic 90°/180° scramble (16 moves)
+    for (let i = 0; i < 16; i++) {
       const pool: { axis: Axis; layer: number }[] = [];
       for (const axis of axes) {
         for (const layer of [0, 1, 2]) {
@@ -643,8 +643,8 @@ export class MixupEngine {
       pushIfLegal(chosen.axis, chosen.layer, pick([-2, 2, 4]), 'Phase 1/3 · Cubic');
     }
 
-    // Phase 2: Structured center/edge orbit-mixing cycles (5 cycles ≈ 20 moves)
-    for (let c = 0; c < 5; c++) {
+    // Phase 2: Structured center/edge orbit-mixing cycles (7 cycles ≈ 28 moves)
+    for (let c = 0; c < 7; c++) {
       const midAxes = axes.filter((a) => a !== lastAxis && sim.checkMove(a, 1).allowed);
       const mAxis = pick(midAxes.length > 0 ? midAxes : axes.filter((a) => sim.checkMove(a, 1).allowed));
       if (!mAxis) break;
@@ -682,8 +682,8 @@ export class MixupEngine {
       }
     }
 
-    // Phase 3: Heavy shapeshifting finale (10 moves)
-    for (let i = 0; i < 10; i++) {
+    // Phase 3: Heavy shapeshifting finale (14 moves)
+    for (let i = 0; i < 14; i++) {
       const candidates: { axis: Axis; layer: number; steps: number; weight: number }[] = [];
       for (const axis of axes) {
         for (const layer of [0, 1, 2]) {

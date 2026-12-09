@@ -188,6 +188,13 @@ function createMixupCenterPyramidGeometry(gap: number): THREE.BufferGeometry {
 export interface BuiltPuzzleScene {
   root: THREE.Group;
   pieceGroups: Map<number, THREE.Group>;
+  /** Present on instanced high-N cubes (N > 8) for 60 FPS GPU-instanced updates */
+  isInstanced?: boolean;
+  syncInstances?: (
+    pivotPieceIds?: number[] | null,
+    pivotQuat?: THREE.Quaternion | null,
+    fullSync?: boolean,
+  ) => void;
   dispose: () => void;
 }
 
@@ -199,10 +206,196 @@ export function buildNxNVisuals(
   const root = new THREE.Group();
   const pieceGroups = new Map<number, THREE.Group>();
   const geometriesToDispose: THREE.BufferGeometry[] = [];
+  const materialsToDispose: THREE.Material[] = [];
 
   const span = engine.cubieSpan;
-  const gap = Math.min(0.022, span * 0.042);
+  const gap = Math.min(0.022, span * (engine.size > 8 ? 0.055 : 0.042));
   const bodySize = span - gap;
+
+  // Dark inner core sphere so mid-turn gaps look solid
+  const coreRadius = Math.max(0.35, 1.0 - span * 0.62);
+  const coreGeo = new THREE.SphereGeometry(coreRadius, 24, 24);
+  geometriesToDispose.push(coreGeo);
+  const coreMesh = new THREE.Mesh(coreGeo, palette.core);
+  root.add(coreMesh);
+
+  // ============================================================================
+  // HIGH-N GPU INSTANCED PATH (N = 9..32): 7 WebGL Draw Calls Total (60 FPS!)
+  // ============================================================================
+  if (engine.size > 8) {
+    const cubies = engine.cubies;
+    const cubieCount = cubies.length;
+
+    const bodyGeo = new THREE.BoxGeometry(bodySize, bodySize, bodySize);
+    const stickerScale = style === 'stickerless' ? 0.94 : 0.84;
+    const stickerDim = bodySize * stickerScale;
+    const stickerGeo = new THREE.PlaneGeometry(stickerDim, stickerDim);
+    geometriesToDispose.push(bodyGeo, stickerGeo);
+
+    // 1 InstancedMesh for all dark cubie bodies
+    const bodyInst = new THREE.InstancedMesh(bodyGeo, palette.plastic, cubieCount);
+    bodyInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    bodyInst.frustumCulled = false;
+    root.add(bodyInst);
+
+    // 6 InstancedMeshes (one per sticker color)
+    const colors: FaceColor[] = ['W', 'Y', 'G', 'B', 'R', 'O'];
+    const colorCounts: Record<FaceColor, number> = { W: 0, Y: 0, G: 0, B: 0, R: 0, O: 0 };
+    for (const c of cubies) {
+      for (const s of c.stickers) {
+        colorCounts[s.color]++;
+      }
+    }
+
+    const stickerInsts = {} as Record<FaceColor, THREE.InstancedMesh>;
+    for (const col of colors) {
+      const inst = new THREE.InstancedMesh(stickerGeo, palette.stickers[col], Math.max(1, colorCounts[col]));
+      inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      inst.frustumCulled = false;
+      root.add(inst);
+      stickerInsts[col] = inst;
+    }
+
+    // Invisible 2x2x2 hit proxy for O(1) 0.01ms raycasting on massive cubes
+    const proxyGeo = new THREE.BoxGeometry(2.0, 2.0, 2.0);
+    const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
+    geometriesToDispose.push(proxyGeo);
+    materialsToDispose.push(proxyMat);
+    const hitProxy = new THREE.Mesh(proxyGeo, proxyMat);
+    hitProxy.userData.isNxNProxy = true;
+    root.add(hitProxy);
+
+    interface StickerRef {
+      color: FaceColor;
+      instanceIndex: number;
+      localMat: THREE.Matrix4;
+    }
+
+    const idToIdx = new Map<number, number>();
+    const cubieStickers: StickerRef[][] = new Array(cubieCount);
+    const colorCursors: Record<FaceColor, number> = { W: 0, Y: 0, G: 0, B: 0, R: 0, O: 0 };
+
+    const stickerLift = -gap * 0.5 + Math.max(0.0005, span * 0.014);
+    const tmpU = new THREE.Vector3();
+    const tmpV = new THREE.Vector3();
+    const tmpN = new THREE.Vector3();
+    const tmpPos = new THREE.Vector3();
+
+    for (let i = 0; i < cubieCount; i++) {
+      const c = cubies[i];
+      idToIdx.set(c.id, i);
+      const refs: StickerRef[] = [];
+      for (const s of c.stickers) {
+        tmpU.set(s.localTangentU[0], s.localTangentU[1], s.localTangentU[2]);
+        tmpV.set(s.localTangentV[0], s.localTangentV[1], s.localTangentV[2]);
+        tmpN.set(s.localNormal[0], s.localNormal[1], s.localNormal[2]);
+        tmpPos
+          .set(s.localCenter[0], s.localCenter[1], s.localCenter[2])
+          .addScaledVector(tmpN, stickerLift);
+
+        const localMat = new THREE.Matrix4().makeBasis(tmpU, tmpV, tmpN);
+        localMat.setPosition(tmpPos);
+
+        refs.push({
+          color: s.color,
+          instanceIndex: colorCursors[s.color]++,
+          localMat,
+        });
+      }
+      cubieStickers[i] = refs;
+    }
+
+    // Scratch math objects (zero allocations per frame!)
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const oneScale = new THREE.Vector3(1, 1, 1);
+    const cubieMat = new THREE.Matrix4();
+    const stickerMat = new THREE.Matrix4();
+    let prevPivotIds: number[] = [];
+
+    const updateOne = (idx: number, pivotQuat: THREE.Quaternion | null) => {
+      const c = cubies[idx];
+      engine.getCubiePosition(c, pos);
+      engine.getCubieQuaternion(c, quat);
+      if (pivotQuat) {
+        pos.applyQuaternion(pivotQuat);
+        quat.premultiply(pivotQuat);
+      }
+      cubieMat.compose(pos, quat, oneScale);
+      bodyInst.setMatrixAt(idx, cubieMat);
+
+      const refs = cubieStickers[idx];
+      for (let j = 0; j < refs.length; j++) {
+        const r = refs[j];
+        stickerMat.multiplyMatrices(cubieMat, r.localMat);
+        stickerInsts[r.color].setMatrixAt(r.instanceIndex, stickerMat);
+      }
+    };
+
+    const markAllDirty = () => {
+      bodyInst.instanceMatrix.needsUpdate = true;
+      for (const col of colors) {
+        stickerInsts[col].instanceMatrix.needsUpdate = true;
+      }
+    };
+
+    const syncInstances = (
+      pivotPieceIds?: number[] | null,
+      pivotQuat?: THREE.Quaternion | null,
+      fullSync = false,
+    ) => {
+      if (fullSync || !pivotPieceIds || pivotPieceIds.length === 0 || !pivotQuat) {
+        if (!fullSync && prevPivotIds.length > 0) {
+          for (let k = 0; k < prevPivotIds.length; k++) {
+            const idx = idToIdx.get(prevPivotIds[k]);
+            if (idx !== undefined) updateOne(idx, null);
+          }
+          prevPivotIds = [];
+          markAllDirty();
+          return;
+        }
+        for (let i = 0; i < cubieCount; i++) {
+          updateOne(i, null);
+        }
+        prevPivotIds = [];
+        markAllDirty();
+        return;
+      }
+
+      // Restore any cubies from a different previous pivot set
+      if (prevPivotIds.length > 0 && prevPivotIds !== pivotPieceIds) {
+        for (let k = 0; k < prevPivotIds.length; k++) {
+          const idx = idToIdx.get(prevPivotIds[k]);
+          if (idx !== undefined) updateOne(idx, null);
+        }
+      }
+
+      for (let k = 0; k < pivotPieceIds.length; k++) {
+        const idx = idToIdx.get(pivotPieceIds[k]);
+        if (idx !== undefined) updateOne(idx, pivotQuat);
+      }
+      prevPivotIds = pivotPieceIds;
+      markAllDirty();
+    };
+
+    // Initial full populate
+    syncInstances(null, null, true);
+
+    return {
+      root,
+      pieceGroups,
+      isInstanced: true,
+      syncInstances,
+      dispose: () => {
+        geometriesToDispose.forEach((g) => g.dispose());
+        materialsToDispose.forEach((m) => m.dispose());
+      },
+    };
+  }
+
+  // ============================================================================
+  // STANDARD HIGH-DETAIL PATH (N = 2..8): Individual Beveled Cubies & Stickers
+  // ============================================================================
   const bodyRadius = Math.min(0.055, bodySize * (style === 'stickerless' ? 0.17 : 0.14));
 
   // Shared cubie body geometry
@@ -223,13 +416,6 @@ export function buildNxNVisuals(
     stickerBevel,
   );
   geometriesToDispose.push(stickerGeo);
-
-  // Dark inner core sphere so mid-turn gaps look solid
-  const coreRadius = Math.max(0.35, 1.0 - span * 0.62);
-  const coreGeo = new THREE.SphereGeometry(coreRadius, 24, 24);
-  geometriesToDispose.push(coreGeo);
-  const coreMesh = new THREE.Mesh(coreGeo, palette.core);
-  root.add(coreMesh);
 
   const surfaceOffset = -gap * 0.5 - stickerBevel * 0.35;
 
@@ -263,6 +449,7 @@ export function buildNxNVisuals(
     pieceGroups,
     dispose: () => {
       geometriesToDispose.forEach((g) => g.dispose());
+      materialsToDispose.forEach((m) => m.dispose());
     },
   };
 }

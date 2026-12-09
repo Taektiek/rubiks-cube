@@ -2,17 +2,19 @@ export type Axis = 'x' | 'y' | 'z';
 
 export type PuzzleMode = 'nxn' | 'mixup' | 'bagua' | 'pcubes' | 'hyper4d' | 'magictile';
 
-export type MagicTilePresetId =
-  | 'klein-7-3'
-  | 'dyck-8-3'
-  | 'hyp-5-4'
-  | 'hyp-4-5'
-  | 'hyp-6-5'
-  | 'torus-6-3-7'
-  | 'torus-6-3-13'
-  | 'torus-4-4-9';
+export type MagicTilePresetId = string;
 
-export type Hyper4DFamily = 'tesseract' | 'hypercuboid' | 'simplex5' | 'orthoplex16';
+export type Hyper4DFamily =
+  | 'tesseract'
+  | 'hypercuboid'
+  | 'simplex5'
+  | 'orthoplex16'
+  | 'cell24'
+  | 'cell120'
+  | 'prism4d'
+  | 'duoprism';
+
+export type Prism4DBase = 'tetra' | 'octa' | 'dodec' | 'icosa';
 
 export interface Hyper4DConfig {
   family: Hyper4DFamily;
@@ -20,13 +22,22 @@ export interface Hyper4DConfig {
   n?: number;
   /** For hypercuboid: [ax, ay, az, aw] each in 1..4 */
   dims?: [number, number, number, number];
-  /** For simplex5 / orthoplex16: 2 or 3 */
+  /** For simplex5 / orthoplex16 / cell24 / duoprism / prism4d: 2..4 */
   layers?: number;
+  /** For prism4d: base 3D Platonic solid */
+  prismBase?: Prism4DBase;
+  /** For prism4d: W-axis extrusion layers (2..4) */
+  prismWLayers?: number;
+  /** For duoprism {p} x {q}: polygon sides p, q in 3..10 */
+  duoP?: number;
+  duoQ?: number;
 }
 
 export type CubeStyle = 'classic' | 'stickerless';
 
-export type HandsStyle = 'robot' | 'human';
+export type HandsStyle = 'robot' | 'human' | 'cyborg' | 'skeleton';
+
+export type UITheme = 'atelier' | 'hardware' | 'blueprint' | 'carbon';
 
 export type FaceColor = 'W' | 'Y' | 'G' | 'B' | 'R' | 'O';
 

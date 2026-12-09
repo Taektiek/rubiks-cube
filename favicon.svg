@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Bagua Cube favicon">
+  <!-- Outer dark cube body -->
+  <rect x="2" y="2" width="60" height="60" rx="10" fill="#16161a"/>
+
+  <!-- 4 Corner pieces (split around the Bagua octagon) -->
+  <polygon points="7,7 22,7 22,16 16,22 7,22" fill="#ff5800"/>
+  <polygon points="42,7 57,7 57,22 48,22 42,16" fill="#009b48"/>
+  <polygon points="48,42 57,42 57,57 42,57 42,48" fill="#1d5fd6"/>
+  <polygon points="7,42 16,42 22,48 22,57 7,57" fill="#d62828"/>
+
+  <!-- 4 Cardinal edge pieces flanking the central octagon -->
+  <polygon points="24.5,7 39.5,7 39.5,16 24.5,16" fill="#ffd500"/>
+  <polygon points="48,24.5 57,24.5 57,39.5 48,39.5" fill="#ffd500"/>
+  <polygon points="24.5,48 39.5,48 39.5,57 24.5,57" fill="#ffd500"/>
+  <polygon points="7,24.5 16,24.5 16,39.5 7,39.5" fill="#ffd500"/>
+
+  <!-- 4 Diagonal Bagua wing wedges between corners & center octagon -->
+  <polygon points="18.2,18.2 24,18.2 18.2,24" fill="#f4f6f8"/>
+  <polygon points="45.8,18.2 45.8,24 40,18.2" fill="#f4f6f8"/>
+  <polygon points="45.8,45.8 40,45.8 45.8,40" fill="#f4f6f8"/>
+  <polygon points="18.2,45.8 18.2,40 24,45.8" fill="#f4f6f8"/>
+
+  <!-- Central Bagua Octagon -->
+  <polygon
+    points="25.8,18.5 38.2,18.5 45.5,25.8 45.5,38.2 38.2,45.5 25.8,45.5 18.5,38.2 18.5,25.8"
+    fill="#f4f6f8"
+    stroke="#16161a"
+    stroke-width="2.4"
+    stroke-linejoin="round"
+  />
+</svg>

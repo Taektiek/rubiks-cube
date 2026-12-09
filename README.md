@@ -2,6 +2,10 @@
 
 An interactive WebGL twisty puzzle studio featuring **6,500+ playable puzzles** across 3D Euclidean space, 4D stereographic polychora, and non-Euclidean hyperbolic, toroidal, Klein-bottle, and projective surfaces — complete with dual articulated 2-bone IK hands (**Robot Claw**, **5-Finger Human**, **5-Finger Android**, and **5-Finger Skeleton**) that scramble and auto-solve puzzles live in the browser.
 
+[**Play Live on GitHub Pages →**](https://taektiek.github.io/rubiks-cube/)
+
+![Cubix Twisty Puzzle Studio Promo](./docs/cubix-promo.gif)
+
 > **Made with Gemini Neon** — Designed, engineered, and iterated collaboratively with **Gemini Neon**.
 
 ---
